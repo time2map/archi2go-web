@@ -149,7 +149,7 @@ export function PrivacyPolicyPage() {
               The controller is Alexander Semenov, a self-employed developer (autónomo) in Spain. He is the developer of Archi2go named in the App Store and on Google Play.
             </p>
             <ul>
-              <li>Address: Carrer de Galileu, 142, Sants-Montjuïc, 08028 Barcelona, Spain</li>
+              <li>Address: Carrer de Galileu, 142, Sants-Montjuïc, 08014 Barcelona, Spain</li>
               <li>Tax ID (NIF): ESZ2405174T</li>
               <li>Email for privacy questions and requests: {contactEmail}</li>
             </ul>
@@ -403,7 +403,7 @@ export function PrivacyPolicyPage() {
           </PolicySection>
 
           <PolicySection id="contact">
-            <p>Alexander Semenov, Carrer de Galileu, 142, Sants-Montjuïc, 08028 Barcelona, Spain — {contactEmail}</p>
+            <p>Alexander Semenov, Carrer de Galileu, 142, Sants-Montjuïc, 08014 Barcelona, Spain — {contactEmail}</p>
           </PolicySection>
 
           <footer className="privacy-footer">
