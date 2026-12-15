@@ -1,7 +1,6 @@
 import { LngLatBounds, type Map as MapboxMap, type LngLatBoundsLike } from 'mapbox-gl';
 import { EUROPE_OVERVIEW, placeHasMapGeometry, type CuratedPlace, type PlaceGeometry } from '../places';
 import {
-  BUILDINGS_3D_MIN_ZOOM,
   CITY_ZOOM,
   COMPACT_PIN_ZOOM,
   MAX_PHOTO_PINS,
@@ -290,21 +289,12 @@ export function focusPlaceCamera(
   const cameraPadding = headroom ? { ...padding, top: padding.top + headroom } : padding;
 
   // Line / polygon: zoom to the geometry bbox (pitch+bearing in the same move → then orbit).
+  // Large extents stay pitched too — a flat fit leaves the shape buried under neighbouring pins.
   if (placeHasMapGeometry(place) && place.geometry) {
     const bounds = placeGeometryBounds(place.geometry);
     if (bounds) {
       const maxZoom = buildings3d ? getPlace3dZoom() : PLACE_ZOOM;
-      // Large extents: pitched fitBounds often fails to tilt but still applies bearing,
-      // which looks like a flat 2D spin (especially on mobile with a tall sheet padding).
-      let use3dPose = buildings3d;
-      if (use3dPose) {
-        try {
-          const preview = map.cameraForBounds(bounds, { padding: cameraPadding, maxZoom });
-          if (!preview || (preview.zoom ?? 0) < BUILDINGS_3D_MIN_ZOOM) use3dPose = false;
-        } catch {
-          use3dPose = false;
-        }
-      }
+      const use3dPose = buildings3d;
       map.fitBounds(bounds, {
         padding: cameraPadding,
         maxZoom,

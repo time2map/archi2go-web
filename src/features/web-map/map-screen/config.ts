@@ -39,7 +39,7 @@ export const PHOTO_PIN_ALWAYS_ZOOM = 15;
 export const PHOTO_PIN_GAP = 6;
 export const HOVER_PREVIEW_QUERY = '(hover: hover) and (pointer: fine) and (min-width: 820px)';
 /** Settle time before a map hover card opens — avoids flashing while the cursor sweeps pins. */
-export const HOVER_PREVIEW_OPEN_MS = 160;
+export const HOVER_PREVIEW_OPEN_MS = 260;
 export const BUILDINGS_3D_MIN_ZOOM = 15.2;
 // Mapbox Standard POI labels stay off at city overview so curated pins stay primary.
 export const POI_LABELS_MIN_ZOOM = 16;

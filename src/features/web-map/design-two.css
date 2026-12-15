@@ -1163,6 +1163,15 @@
   filter: invert(1);
   pointer-events: none;
 }
+.v2-orbit-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, var(--v2-ink-soft) 35%, transparent);
+  border-top-color: var(--v2-ink);
+  border-radius: 50%;
+  animation: v2-spin .7s linear infinite;
+  pointer-events: none;
+}
 .design-variant-two .v2-orbit-control .v2-orbit-toggle.is-active {
   color: var(--v2-surface);
   background: var(--v2-ink);
@@ -1170,6 +1179,9 @@
 .design-variant-two .v2-orbit-control .v2-orbit-toggle.is-active .v2-orbit-icon {
   opacity: 1;
   filter: none;
+}
+.design-variant-two .v2-orbit-control .v2-orbit-toggle.is-busy {
+  cursor: progress;
 }
 .design-variant-two .v2-orbit-control .v2-orbit-toggle:active { transform: scale(.97); }
 @media (hover: hover) {

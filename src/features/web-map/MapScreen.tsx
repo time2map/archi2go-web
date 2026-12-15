@@ -512,7 +512,7 @@ function MapScreenContent({
   useEffect(() => {
     previewActiveIdRef.current = previewPlaceId;
   }, [previewPlaceId]);
-  const previewOnHover = useCallback((placeId: string, hovered: boolean) => {
+  const previewOnHover = useCallback((placeId: string, hovered: boolean, immediate = false) => {
     if (hovered && !window.matchMedia(HOVER_PREVIEW_QUERY).matches) return;
 
     const cancelOpen = () => {
@@ -534,6 +534,12 @@ function MapScreenContent({
       // Already open or waiting on this pin — don't restart the settle timer.
       if (previewActiveIdRef.current === placeId || previewPendingIdRef.current === placeId) return;
       cancelOpen();
+      // Geometry layers already waited HOVER_PREVIEW_OPEN_MS before calling.
+      if (immediate) {
+        setPreviewPlaceId(placeId);
+        setHighlightedPlaceId(placeId);
+        return;
+      }
       previewPendingIdRef.current = placeId;
       previewOpenTimerRef.current = window.setTimeout(() => {
         previewOpenTimerRef.current = null;
@@ -545,7 +551,12 @@ function MapScreenContent({
     }
 
     // Leaving this pin: drop a pending open for it, keep a short close delay for the card bridge.
-    if (previewPendingIdRef.current === placeId) cancelOpen();
+    if (!placeId || previewPendingIdRef.current === placeId) cancelOpen();
+    if (!placeId) {
+      setPreviewPlaceId(null);
+      setHighlightedPlaceId(null);
+      return;
+    }
     if (previewClearTimerRef.current !== null) return;
     previewClearTimerRef.current = window.setTimeout(() => {
       previewClearTimerRef.current = null;
@@ -1919,11 +1930,8 @@ function MapScreenContent({
       map.easeTo({ pitch: 0, bearing: 0, duration: 320 });
       return;
     }
+    // Tilt in place only — don't reframe a selected place the user may have panned away from.
     if (map.getZoom() < BUILDINGS_3D_MIN_ZOOM) return;
-    if (selectedPlaceRef.current) {
-      focusPlaceCamera(map, selectedPlaceRef.current, true);
-      return;
-    }
     map.stop();
     map.easeTo({
       pitch: PLACE_3D_PITCH,

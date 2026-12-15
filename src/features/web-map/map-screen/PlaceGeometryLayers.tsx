@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import type { Map as MapboxMap, MapLayerMouseEvent, MapMouseEvent } from 'mapbox-gl';
 import { Layer, Source } from 'react-map-gl/mapbox';
 import { placeHasMapGeometry, type CuratedPlace, type PlaceGeometry } from '../places';
+import { HOVER_PREVIEW_OPEN_MS } from './config';
 
 const FILL_SOURCE = 'v2-place-geometry-fill-src';
 const LINE_SOURCE = 'v2-place-geometry-line-src';
@@ -58,6 +59,7 @@ export function PlaceGeometryLayers({
   mapRef,
   places,
   selectedPlaceId,
+  selectedHasGeometry,
   highlightedPlaceId,
   hoverBridgeRef,
   onSelectPlace,
@@ -66,6 +68,8 @@ export function PlaceGeometryLayers({
   mapRef: MutableRefObject<MapboxMap | null>;
   places: CuratedPlace[];
   selectedPlaceId: string | null;
+  /** True when the open place itself has a line/area — from the selected place, not this layer list. */
+  selectedHasGeometry: boolean;
   highlightedPlaceId: string | null;
   hoverBridgeRef?: MutableRefObject<GeometryHoverBridge>;
   onSelectPlace: (place: CuratedPlace) => void;
@@ -79,6 +83,9 @@ export function PlaceGeometryLayers({
 
   const placeIdsRef = useRef<string[]>([]);
   const hoveredPlaceId = useRef<string | null>(null);
+  const pendingHoverId = useRef<string | null>(null);
+  const notifiedHoverId = useRef<string | null>(null);
+  const openHoverTimer = useRef<number | null>(null);
   const clearHoverTimer = useRef<number | null>(null);
 
   const { fillGeojson, lineGeojson } = useMemo(() => {
@@ -86,13 +93,12 @@ export function PlaceGeometryLayers({
     const lineFeatures: GeometryFeature[] = [];
     const ids: string[] = [];
 
-    // When a geometry place is open, keep only its shape on the map.
-    const selectedHasGeometry =
-      Boolean(selectedPlaceId) &&
-      places.some((place) => place.id === selectedPlaceId && placeHasMapGeometry(place));
+    // Any open place clears other shapes; a geometry selection keeps only its own.
+    const selectionHidesGeometries = Boolean(selectedPlaceId) && !selectedHasGeometry;
 
     for (const place of places) {
       if (!placeHasMapGeometry(place) || !place.geometry) continue;
+      if (selectionHidesGeometries) continue;
       if (selectedHasGeometry && place.id !== selectedPlaceId) continue;
       ids.push(place.id);
       const kind = place.geometryKind === 'area' ? 'area' : 'line';
@@ -125,7 +131,7 @@ export function PlaceGeometryLayers({
       fillGeojson: { type: 'FeatureCollection' as const, features: fillFeatures },
       lineGeojson: { type: 'FeatureCollection' as const, features: lineFeatures }
     };
-  }, [places, selectedPlaceId]);
+  }, [places, selectedHasGeometry, selectedPlaceId]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -165,6 +171,20 @@ export function PlaceGeometryLayers({
       return typeof placeId === 'string' ? placeId : null;
     };
 
+    const cancelPendingOpen = () => {
+      if (openHoverTimer.current !== null) {
+        window.clearTimeout(openHoverTimer.current);
+        openHoverTimer.current = null;
+      }
+      pendingHoverId.current = null;
+    };
+
+    const cancelPendingClear = () => {
+      if (clearHoverTimer.current === null) return;
+      window.clearTimeout(clearHoverTimer.current);
+      clearHoverTimer.current = null;
+    };
+
     const applyHover = (placeId: string | null) => {
       if (hoveredPlaceId.current === placeId) return;
       if (hoveredPlaceId.current) {
@@ -174,23 +194,33 @@ export function PlaceGeometryLayers({
       if (placeId) {
         setPlaceFeatureState(map, placeId, { hover: true });
         map.getCanvas().style.cursor = 'pointer';
-        onHoverPlace(placeId, true);
-      } else {
-        map.getCanvas().style.cursor = '';
-        onHoverPlace('', false);
+        return;
       }
-    };
-
-    const cancelPendingClear = () => {
-      if (clearHoverTimer.current === null) return;
-      window.clearTimeout(clearHoverTimer.current);
-      clearHoverTimer.current = null;
+      map.getCanvas().style.cursor = '';
+      cancelPendingOpen();
+      notifiedHoverId.current = null;
+      onHoverPlace('', false);
     };
 
     const setHover = (placeId: string | null) => {
       if (placeId) {
         cancelPendingClear();
-        applyHover(placeId);
+        // Stroke can react immediately; the hover card uses the same settle delay as pins.
+        if (hoveredPlaceId.current !== placeId) {
+          cancelPendingOpen();
+          notifiedHoverId.current = null;
+          applyHover(placeId);
+        }
+        if (pendingHoverId.current === placeId || notifiedHoverId.current === placeId) return;
+        cancelPendingOpen();
+        pendingHoverId.current = placeId;
+        openHoverTimer.current = window.setTimeout(() => {
+          openHoverTimer.current = null;
+          pendingHoverId.current = null;
+          if (hoveredPlaceId.current !== placeId) return;
+          notifiedHoverId.current = placeId;
+          onHoverPlace(placeId, true);
+        }, HOVER_PREVIEW_OPEN_MS);
         return;
       }
       // Cursor may be moving onto the hover popup — keep hover while popupActive.
@@ -211,11 +241,32 @@ export function PlaceGeometryLayers({
       hoverBridgeRef.current.cancelPendingClear = cancelPendingClear;
       hoverBridgeRef.current.clearHover = () => {
         cancelPendingClear();
+        cancelPendingOpen();
         applyHover(null);
       };
     }
 
+    const silenceGeometryHover = () => {
+      cancelPendingClear();
+      cancelPendingOpen();
+      if (!hoveredPlaceId.current) return;
+      setPlaceFeatureState(map, hoveredPlaceId.current, { hover: false });
+      hoveredPlaceId.current = null;
+      notifiedHoverId.current = null;
+      map.getCanvas().style.cursor = '';
+      // Do not call onHoverPlace(false) — a pin/popup owns the preview now.
+    };
+
     const onMove = (event: MapMouseEvent) => {
+      // Pins/popups sit above the canvas; never let a polygon under them keep hover.
+      const dom = event.originalEvent;
+      if (dom && typeof document.elementFromPoint === 'function') {
+        const top = document.elementFromPoint(dom.clientX, dom.clientY);
+        if (top?.closest('.v2-pin-body, .v2-pin-point, .v2-pin.is-dot, .v2-hover-popup, .mapboxgl-popup')) {
+          silenceGeometryHover();
+          return;
+        }
+      }
       setHover(placeIdAtPoint(event.point));
     };
     const onLeaveMap = () => setHover(null);
@@ -236,6 +287,8 @@ export function PlaceGeometryLayers({
 
     return () => {
       cancelPendingClear();
+      cancelPendingOpen();
+      notifiedHoverId.current = null;
       if (hoverBridgeRef) {
         hoverBridgeRef.current.cancelPendingClear = () => undefined;
         hoverBridgeRef.current.clearHover = () => undefined;

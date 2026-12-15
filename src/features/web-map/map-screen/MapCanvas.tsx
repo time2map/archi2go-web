@@ -3,6 +3,7 @@ import type { Map as MapboxMap } from 'mapbox-gl';
 import Map, { AttributionControl, NavigationControl, Popup } from 'react-map-gl/mapbox';
 import {
   EUROPE_OVERVIEW,
+  placeHasMapGeometry,
   placeShowsMapGeometry,
   type CitySummary,
   type CuratedCity,
@@ -29,6 +30,7 @@ import {
 import {
   applied3dObjects,
   bindCompassReset,
+  focusPlaceCamera,
   getBufferedMapBounds,
   getMapPadding,
   getPlace3dZoom,
@@ -135,7 +137,7 @@ export function MapCanvas({
   onViewportBounds: (bounds: MapViewportBounds | null) => void;
   onSelectPlace: (place: CuratedPlace) => void;
   onSelectCity: (cityId: string) => void;
-  onPreviewHover: (placeId: string, hovered: boolean) => void;
+  onPreviewHover: (placeId: string, hovered: boolean, immediate?: boolean) => void;
   onToggleBuildings3d: () => void;
   onMapClick: () => void;
   onDragStart: () => void;
@@ -146,6 +148,9 @@ export function MapCanvas({
   const loggedZoomRef = useRef<string | null>(null);
   const orbitCancelRef = useRef<(() => void) | null>(null);
   const orbitingRef = useRef(false);
+  /** Drag/pinch mid-orbit can still emit a map click — don't treat that as "close place". */
+  const suppressCloseOnClickRef = useRef(false);
+  const suppressCloseTimerRef = useRef<number | null>(null);
   // Last settled zoom — used to detect crossing into the 3D buildings band.
   const lastZoomRef = useRef<number | null>(null);
   const previewPlaceIdRef = useRef(previewPlaceId);
@@ -157,14 +162,26 @@ export function MapCanvas({
   });
   const [mapLoaded, setMapLoaded] = useState(false);
   const [isOrbiting, setIsOrbiting] = useState(false);
+  const [orbitPreparing, setOrbitPreparing] = useState(false);
+  const orbitPreparingRef = useRef(false);
+  const orbitPrepareGenRef = useRef(0);
   const handleGeometryHover = useCallback(
     (placeId: string, hovered: boolean) => {
       if (!placeId) {
         if (geometryHoverBridgeRef.current.popupActive) return;
-        const current = previewPlaceIdRef.current;
-        if (current) onPreviewHover(current, false);
+        // Cancel a pending geometry settle even when the card never opened.
+        onPreviewHover(previewPlaceIdRef.current ?? '', false);
         return;
       }
+      // Layer already applied HOVER_PREVIEW_OPEN_MS — open the card without a second wait.
+      onPreviewHover(placeId, hovered, true);
+    },
+    [onPreviewHover]
+  );
+  /** Pins sit above the canvas; map mousemove never sees leave when the cursor enters a pin. */
+  const handleMarkerHover = useCallback(
+    (placeId: string, hovered: boolean) => {
+      if (hovered) geometryHoverBridgeRef.current.clearHover();
       onPreviewHover(placeId, hovered);
     },
     [onPreviewHover]
@@ -198,6 +215,9 @@ export function MapCanvas({
   }, [isWorldMode, mapLoaded, mapRef]);
 
   const stopOrbit = useCallback(() => {
+    orbitPrepareGenRef.current += 1;
+    orbitPreparingRef.current = false;
+    setOrbitPreparing(false);
     orbitCancelRef.current?.();
     orbitCancelRef.current = null;
     if (!orbitingRef.current) return;
@@ -207,9 +227,24 @@ export function MapCanvas({
     if (map) onViewportBounds(readViewportBounds(map));
   }, [mapRef, onViewportBounds, readViewportBounds]);
 
+  const takeOverCamera = useCallback(() => {
+    const wasBusy = orbitingRef.current || orbitPreparingRef.current;
+    stopOrbit();
+    if (!wasBusy) return;
+    // Stopping the orbit often synthesizes a click on mouseup — keep the place selected.
+    suppressCloseOnClickRef.current = true;
+    if (suppressCloseTimerRef.current !== null) window.clearTimeout(suppressCloseTimerRef.current);
+    suppressCloseTimerRef.current = window.setTimeout(() => {
+      suppressCloseTimerRef.current = null;
+      suppressCloseOnClickRef.current = false;
+    }, 400);
+  }, [stopOrbit]);
+
   const startOrbit = useCallback(() => {
     const map = mapRef.current;
     if (!map || !selectedPlaceId || !buildings3d) return;
+    orbitPreparingRef.current = false;
+    setOrbitPreparing(false);
     orbitCancelRef.current?.();
     orbitingRef.current = true;
     setIsOrbiting(true);
@@ -222,16 +257,82 @@ export function MapCanvas({
     });
   }, [buildings3d, mapRef, onViewportBounds, readViewportBounds, selectedPlaceId]);
 
+  /** Manual 360 control: reframe the selected place first (user may have panned away), then orbit. */
+  const resumeOrbit = useCallback(() => {
+    const map = mapRef.current;
+    if (!map || !selectedPlace || !buildings3d) return;
+    stopOrbit();
+    map.stop();
+    const prepareGen = orbitPrepareGenRef.current + 1;
+    orbitPrepareGenRef.current = prepareGen;
+    orbitPreparingRef.current = true;
+    setOrbitPreparing(true);
+
+    // fitBounds/easeTo to an already-framed camera may never emit moveend — always fall back.
+    const onceSettled = (next: () => void, waitMs: number) => {
+      let done = false;
+      const finish = () => {
+        if (done || prepareGen !== orbitPrepareGenRef.current) return;
+        done = true;
+        map.off('moveend', finish);
+        window.clearTimeout(timer);
+        next();
+      };
+      map.once('moveend', finish);
+      const timer = window.setTimeout(finish, waitMs);
+    };
+
+    const beginOrbit = () => {
+      if (prepareGen !== orbitPrepareGenRef.current || orbitingRef.current) return;
+      if (map.getPitch() < 20) {
+        map.easeTo({
+          pitch: PLACE_3D_PITCH,
+          bearing: Math.abs(map.getBearing()) < 1 ? PLACE_3D_BEARING : map.getBearing(),
+          duration: 500,
+          essential: true
+        });
+        onceSettled(() => {
+          if (prepareGen === orbitPrepareGenRef.current && !orbitingRef.current) startOrbit();
+        }, 600);
+        return;
+      }
+      startOrbit();
+    };
+
+    focusPlaceCamera(map, selectedPlace, true);
+    if (map.isMoving()) onceSettled(beginOrbit, 1600);
+    else beginOrbit();
+  }, [buildings3d, mapRef, selectedPlace, startOrbit, stopOrbit]);
+
+  // Turning 3D off must stop an in-flight orbit — but turning it back on must not restart one.
+  useEffect(() => {
+    if (!buildings3d) stopOrbit();
+  }, [buildings3d, stopOrbit]);
+
+  // Auto-orbit only when the selected place changes (with 3D already on), not on the 3D toggle.
   useEffect(() => {
     stopOrbit();
     const map = mapRef.current;
-    if (!mapLoaded || !map || !selectedPlaceId || !buildings3d) return;
+    if (!mapLoaded || !map || !selectedPlaceId || !buildings3dRef.current) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const startWhenSettled = () => {
       if (orbitingRef.current) return;
-      // Large walk geometries often stay flat/north-up — don't spin bearing in the 2D plane.
-      if (map.getPitch() < 20 || map.getZoom() < BUILDINGS_3D_MIN_ZOOM) return;
+      // Large walk extents can finish fitBounds without tilt — force the 3D pose, then orbit.
+      // Orbit also runs below the buildings zoom so neighbouring pins clear off the geometry.
+      if (map.getPitch() < 20) {
+        map.easeTo({
+          pitch: PLACE_3D_PITCH,
+          bearing: Math.abs(map.getBearing()) < 1 ? PLACE_3D_BEARING : map.getBearing(),
+          duration: 700,
+          essential: true
+        });
+        map.once('moveend', () => {
+          if (orbitingRef.current || map.getPitch() < 20) return;
+          startOrbit();
+        });
+        return;
+      }
       startOrbit();
     };
     if (map.isMoving()) map.once('moveend', startWhenSettled);
@@ -240,7 +341,7 @@ export function MapCanvas({
       map.off('moveend', startWhenSettled);
       stopOrbit();
     };
-  }, [buildings3d, mapLoaded, mapRef, selectedPlaceId, startOrbit, stopOrbit]);
+  }, [buildings3dRef, mapLoaded, mapRef, selectedPlaceId, startOrbit, stopOrbit]);
   // List hover can promote a dot to a photo pin; map hover keeps the marker and floats the card above it.
   const isDotPlace = (placeId: string) =>
     placeId !== selectedPlaceId &&
@@ -365,7 +466,19 @@ export function MapCanvas({
             onViewportBounds(readViewportBounds(event.target));
           }}
           onClick={() => {
-            stopOrbit();
+            if (orbitingRef.current) {
+              // Click during orbit only reclaims the camera — don't close the card.
+              stopOrbit();
+              return;
+            }
+            if (suppressCloseOnClickRef.current) {
+              suppressCloseOnClickRef.current = false;
+              if (suppressCloseTimerRef.current !== null) {
+                window.clearTimeout(suppressCloseTimerRef.current);
+                suppressCloseTimerRef.current = null;
+              }
+              return;
+            }
             if (isMobileSheet) changeSheetLevel('peek');
             onMapClick();
           }}
@@ -373,20 +486,20 @@ export function MapCanvas({
             // Pinch and wheel set originalEvent. The +/- control does not — threshold
             // crossing in onZoomEnd still picks that up via lastZoomRef.
             if ('originalEvent' in event && event.originalEvent) {
-              stopOrbit();
+              takeOverCamera();
               isUserZoomingRef.current = true;
               onUserMoveStart();
             }
           }}
           onRotateStart={(event) => {
             if ('originalEvent' in event && event.originalEvent) {
-              stopOrbit();
+              takeOverCamera();
               onUserMoveStart();
             }
           }}
           onPitchStart={(event) => {
             if ('originalEvent' in event && event.originalEvent) {
-              stopOrbit();
+              takeOverCamera();
               onUserMoveStart();
             }
           }}
@@ -447,7 +560,7 @@ export function MapCanvas({
             }
           }}
           onDragStart={() => {
-            stopOrbit();
+            takeOverCamera();
             onDragStart();
             onUserMoveStart();
             if (isMobileSheet && sheetLevel === 'half' && !selectedPlaceId) changeSheetLevel('peek');
@@ -470,7 +583,8 @@ export function MapCanvas({
           {selectedPlaceId && buildings3d ? (
             <OrbitControl
               active={isOrbiting}
-              onToggle={isOrbiting ? stopOrbit : startOrbit}
+              busy={orbitPreparing}
+              onToggle={isOrbiting || orbitPreparing ? stopOrbit : resumeOrbit}
             />
           ) : null}
           <AttributionControl position="bottom-right" />
@@ -483,6 +597,7 @@ export function MapCanvas({
             mapRef={mapRef}
             places={geometryPlaces}
             selectedPlaceId={selectedPlaceId}
+            selectedHasGeometry={Boolean(selectedPlace && placeHasMapGeometry(selectedPlace))}
             highlightedPlaceId={highlightedPlaceId || previewPlaceId}
             hoverBridgeRef={geometryHoverBridgeRef}
             onSelectPlace={onSelectPlace}
@@ -510,7 +625,7 @@ export function MapCanvas({
                 hoverCard={hoverCard}
                 geometryBacked={geometryBacked}
                 onSelect={onSelectPlace}
-                onHoverChange={onPreviewHover}
+                onHoverChange={handleMarkerHover}
               />
             );
           })}
@@ -538,7 +653,7 @@ export function MapCanvas({
                 onMouseEnter={() => {
                   geometryHoverBridgeRef.current.popupActive = true;
                   geometryHoverBridgeRef.current.cancelPendingClear();
-                  onPreviewHover(previewPlace.id, true);
+                  onPreviewHover(previewPlace.id, true, true);
                 }}
                 onMouseLeave={() => {
                   geometryHoverBridgeRef.current.popupActive = false;

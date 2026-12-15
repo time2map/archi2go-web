@@ -89,27 +89,41 @@ export function Buildings3DControl({
   );
 }
 
-export function OrbitControl({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+export function OrbitControl({
+  active,
+  busy = false,
+  onToggle
+}: {
+  active: boolean;
+  busy?: boolean;
+  onToggle: () => void;
+}) {
   const [container] = useState(() => {
     const element = document.createElement('div');
     element.className = 'mapboxgl-ctrl mapboxgl-ctrl-group v2-orbit-control';
     return element;
   });
   useControl(() => ({ onAdd: () => container, onRemove: () => container.remove() }), { position: 'top-right' });
+  const label = busy ? 'Preparing orbit' : active ? 'Stop camera orbit' : 'Start camera orbit';
   return createPortal(
     <button
       type="button"
-      className={`v2-orbit-toggle${active ? ' is-active' : ''}`}
+      className={`v2-orbit-toggle${active ? ' is-active' : ''}${busy ? ' is-busy' : ''}`}
       onClick={onToggle}
       aria-pressed={active}
-      aria-label={active ? 'Stop camera orbit' : 'Start camera orbit'}
-      title={active ? 'Stop orbit' : 'Start orbit'}>
-      <img
-        className="v2-orbit-icon"
-        src={orbitBuildingIcon}
-        alt=""
-        aria-hidden="true"
-      />
+      aria-busy={busy}
+      aria-label={label}
+      title={busy ? 'Preparing orbit…' : active ? 'Stop orbit' : 'Start orbit'}>
+      {busy ? (
+        <span className="v2-orbit-spinner" aria-hidden="true" />
+      ) : (
+        <img
+          className="v2-orbit-icon"
+          src={orbitBuildingIcon}
+          alt=""
+          aria-hidden="true"
+        />
+      )}
     </button>,
     container
   );
