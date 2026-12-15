@@ -1,9 +1,58 @@
-import { memo, useCallback, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Marker, useControl } from 'react-map-gl/mapbox';
-import { CATEGORY_META, placeByline, type CuratedPlace } from '../places';
+import { CATEGORY_META, placeByline, type CitySummary, type CuratedPlace, type PlacePhoto } from '../places';
 import orbitBuildingIcon from './assets/orbit-building.svg';
 import { PhotoCredit, V2Image } from './ui';
+
+/** Marker thumb → card src. Handles cache (no onLoad) and a broken thumb URL. */
+function PlacePinPhoto({
+  photo,
+  title,
+  tone
+}: {
+  photo: PlacePhoto;
+  title: string;
+  tone: string;
+}) {
+  const urls = [photo.marker, photo.thumb, photo.src].filter(
+    (url, index, list) => Boolean(url) && list.indexOf(url) === index
+  );
+  const [urlIndex, setUrlIndex] = useState(0);
+  const [ready, setReady] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const src = urls[urlIndex];
+
+  useEffect(() => {
+    setReady(false);
+    const frame = requestAnimationFrame(() => {
+      const node = imgRef.current;
+      if (node?.complete && node.naturalWidth > 0) setReady(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [src]);
+
+  return (
+    <span className={`v2-pin-photo tone-${tone}${ready ? ' has-image' : ''}`}>
+      <span className="v2-pin-initial">{title.charAt(0)}</span>
+      {src ? (
+        <img
+          key={src}
+          ref={imgRef}
+          crossOrigin="anonymous"
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setReady(true)}
+          onError={() => {
+            if (urlIndex + 1 < urls.length) setUrlIndex((current) => current + 1);
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
 
 export function Buildings3DControl({
   enabled,
@@ -72,6 +121,8 @@ function V2PlaceMarker({
   highlighted,
   filtered,
   dot,
+  hoverCard,
+  geometryBacked,
   onSelect,
   onHoverChange
 }: {
@@ -80,6 +131,10 @@ function V2PlaceMarker({
   highlighted: boolean;
   filtered: boolean;
   dot: boolean;
+  /** Hover card replaces the small photo — keep stem + white point only. */
+  hoverCard: boolean;
+  /** Line/area walk places: geometry + marker both accept hover/click. */
+  geometryBacked: boolean;
   onSelect: () => void;
   onHoverChange: (hovered: boolean) => void;
 }) {
@@ -87,17 +142,13 @@ function V2PlaceMarker({
   return (
     <button
       type="button"
-      className={`v2-pin is-${place.category}${selected ? ' is-selected' : ''}${highlighted ? ' is-highlighted' : ''}${filtered ? ' is-filtered' : ''}${dot ? ' is-dot' : ''}`}
+      className={`v2-pin is-${place.category}${selected ? ' is-selected' : ''}${highlighted ? ' is-highlighted' : ''}${filtered ? ' is-filtered' : ''}${dot ? ' is-dot' : ''}${hoverCard ? ' is-hover-card' : ''}${geometryBacked ? ' is-geometry-backed' : ''}`}
       aria-label={
         place.photo
           ? `${place.title}, ${category.label}. Photo by ${place.photo.author || 'unknown author'}${place.photo.license ? `, ${place.photo.license}` : ''}`
           : `${place.title}, ${category.label}`
       }
-      title={
-        place.photo
-          ? `Photo ${place.photo.author || 'Unknown author'}${place.photo.license ? `, ${place.photo.license}` : ''}`
-          : undefined
-      }
+      // No native `title` — credit lives in the hover card (avoids a second OS tooltip).
       aria-pressed={selected}
       onClick={(event) => {
         event.stopPropagation();
@@ -109,20 +160,13 @@ function V2PlaceMarker({
         <>
           <span className="v2-pin-body">
             <span className="v2-pin-frame">
-              <span className={`v2-pin-photo tone-${place.placeholderTone}`}>
-                <span className="v2-pin-initial">{place.title.charAt(0)}</span>
-                {place.photo ? (
-                  <img
-                    crossOrigin="anonymous"
-                    src={place.photo.marker}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={(event) => event.currentTarget.parentElement?.classList.add('has-image')}
-                    onError={(event) => event.currentTarget.remove()}
-                  />
-                ) : null}
-              </span>
+              {place.photo ? (
+                <PlacePinPhoto photo={place.photo} title={place.title} tone={place.placeholderTone} />
+              ) : (
+                <span className={`v2-pin-photo tone-${place.placeholderTone}`}>
+                  <span className="v2-pin-initial">{place.title.charAt(0)}</span>
+                </span>
+              )}
             </span>
           </span>
           <span className="v2-pin-stem" />
@@ -139,6 +183,8 @@ export const MapPlaceMarker = memo(function MapPlaceMarker({
   highlighted,
   filtered,
   dot,
+  hoverCard = false,
+  geometryBacked = false,
   onSelect,
   onHoverChange
 }: {
@@ -147,6 +193,8 @@ export const MapPlaceMarker = memo(function MapPlaceMarker({
   highlighted: boolean;
   filtered: boolean;
   dot: boolean;
+  hoverCard?: boolean;
+  geometryBacked?: boolean;
   onSelect: (place: CuratedPlace) => void;
   onHoverChange: (placeId: string, hovered: boolean) => void;
 }) {
@@ -161,13 +209,16 @@ export const MapPlaceMarker = memo(function MapPlaceMarker({
       longitude={place.coordinates[0]}
       latitude={place.coordinates[1]}
       anchor="bottom"
-      style={{ zIndex: selected ? 3 : highlighted ? 2 : filtered ? 0 : dot ? 0 : 1 }}>
+      // City pins sit at 4; hover/selected places must stack above them in Between cities.
+      style={{ zIndex: selected ? 6 : highlighted || hoverCard ? 5 : filtered ? 0 : dot ? 0 : 1 }}>
       <V2PlaceMarker
         place={place}
         selected={selected}
         highlighted={highlighted}
         filtered={filtered}
         dot={dot}
+        hoverCard={hoverCard}
+        geometryBacked={geometryBacked}
         onSelect={selectMarker}
         onHoverChange={changeMarkerHover}
       />
@@ -175,12 +226,97 @@ export const MapPlaceMarker = memo(function MapPlaceMarker({
   );
 });
 
-export function HoverPreview({ place }: { place: CuratedPlace }) {
+function CityPinPhoto({ city }: { city: CitySummary }) {
+  const urls = [city.cover?.marker, city.cover?.thumb, city.cover?.src].filter(
+    (url, index, list): url is string => Boolean(url) && list.indexOf(url) === index
+  );
+  const [urlIndex, setUrlIndex] = useState(0);
+  const [ready, setReady] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const src = urls[urlIndex];
+
+  useEffect(() => {
+    setReady(false);
+    const frame = requestAnimationFrame(() => {
+      const node = imgRef.current;
+      if (node?.complete && node.naturalWidth > 0) setReady(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [src]);
+
+  return (
+    <span className={`v2-city-pin-image${ready ? ' has-image' : ''}`}>
+      <span className="v2-city-pin-initial">{city.name.charAt(0)}</span>
+      {src ? (
+        <img
+          key={src}
+          ref={imgRef}
+          crossOrigin="anonymous"
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onLoad={() => setReady(true)}
+          onError={() => {
+            if (urlIndex + 1 < urls.length) setUrlIndex((current) => current + 1);
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+export const MapCityMarker = memo(function MapCityMarker({
+  city,
+  onSelect
+}: {
+  city: CitySummary;
+  onSelect: (cityId: string) => void;
+}) {
+  return (
+    <Marker longitude={city.center[0]} latitude={city.center[1]} anchor="bottom" style={{ zIndex: 4 }}>
+      <button
+        type="button"
+        className="v2-city-pin"
+        aria-label={`Open ${city.name}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect(city.id);
+        }}>
+        <span className="v2-city-pin-photo" aria-hidden="true">
+          <span className="v2-city-pin-frame">
+            <CityPinPhoto city={city} />
+          </span>
+          <span className="v2-city-pin-stem" />
+          <span className="v2-city-pin-point" />
+        </span>
+        <span className="v2-city-pin-label">
+          <strong>{city.name}</strong>
+        </span>
+      </button>
+    </Marker>
+  );
+});
+
+export function HoverPreview({
+  place,
+  onSelect
+}: {
+  place: CuratedPlace;
+  onSelect: (place: CuratedPlace) => void;
+}) {
   const [photoFailed, setPhotoFailed] = useState(false);
   const category = CATEGORY_META[place.category];
   const byline = placeByline(place);
   return (
-    <div className="v2-hover-card">
+    <button
+      type="button"
+      className="v2-hover-card"
+      aria-label={`Open ${place.title}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect(place);
+      }}>
       <span
         className={`v2-hover-thumb tone-${place.placeholderTone}`}
         aria-hidden="true">
@@ -197,8 +333,8 @@ export function HoverPreview({ place }: { place: CuratedPlace }) {
         <small>{category.label}</small>
         <strong>{place.title}</strong>
         {byline ? <span>{byline}</span> : null}
-        {place.photo && !photoFailed ? <PhotoCredit photo={place.photo} /> : null}
+        {place.photo && !photoFailed ? <PhotoCredit photo={place.photo} linked={false} /> : null}
       </span>
-    </div>
+    </button>
   );
 }

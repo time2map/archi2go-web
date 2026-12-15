@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { Archi2goLogo } from '../Archi2goLogo';
 import { Time2mapMark } from '../Time2mapMark';
+import { WORLD_CITY_ID } from '../data/adapt';
 import type { CitySummary, CuratedCity, CuratedPlace } from '../places';
 import { AppMenu } from './AppMenu';
 import { CitySelect } from './CitySelect';
@@ -19,15 +20,24 @@ import {
   type SheetLevel
 } from './config';
 import type { PlaceSearchResult, SearchSection } from './placeSearch';
+import { ArchitectsPanel } from './ArchitectsPanel';
+import type { ArchitectCollection } from './architectFixtures';
+import type { GlobalPlaceHit } from './globalPlaceSearch';
 import { PlaceCard } from './PlaceCard';
 import { PlaceDetail } from './PlaceDetail';
-import { PlaceListSkeleton } from './ui';
+import { Icon, PlaceListSkeleton } from './ui';
 import type { MobileSheetApi } from './useMobileSheet';
 
 export function PlacesSidebar({
   cities,
   activeCity,
+  isWorldMode,
+  resultCount,
+  resultsVersion,
+  sequenceLabel,
   detailPlace,
+  detailCity,
+  detailBackLabel,
   freezeList,
   cityPending,
   previewLoading,
@@ -36,6 +46,7 @@ export function PlacesSidebar({
   availableFilters,
   activeCategory,
   query,
+  searchResultsQuery = null,
   highlightedPlaceId,
   previewPlaceId,
   isMobileSheet,
@@ -50,14 +61,43 @@ export function PlacesSidebar({
   onNavigatePlace,
   onClearSelection,
   onChangeCategory,
+  onExitSearchResults,
   onOpenPhoto,
   onOpenAbout,
   onOpenContact,
-  onSetHighlightedPlaceId
+  onSetHighlightedPlaceId,
+  architectsMode = false,
+  architects = [],
+  architectQuery = '',
+  selectedArchitect = null,
+  architectProjects = [],
+  architectCatalogLoading = false,
+  architectProjectsLoading = false,
+  architectProjectKey = null,
+  architectHighlightedKey = null,
+  onChangeArchitectQuery,
+  onSelectArchitect,
+  onBackToArchitects,
+  onSelectArchitectProject,
+  onHoverArchitectProject,
+  onShowOnMap,
+  onExploreCity,
+  onOpenArchitect,
+  searchScrim = false,
+  onDismissSearch,
+  scrollToPlaceId = null,
+  onScrollToPlaceDone
 }: {
   cities: CitySummary[];
   activeCity: CuratedCity;
+  isWorldMode: boolean;
+  resultCount: number;
+  resultsVersion: number;
+  sequenceLabel: string;
   detailPlace: CuratedPlace | null;
+  /** When reading a search hit, the place may belong to another guide. */
+  detailCity?: CuratedCity | null;
+  detailBackLabel?: string;
   freezeList: boolean;
   cityPending: boolean;
   previewLoading: boolean;
@@ -66,6 +106,8 @@ export function PlacesSidebar({
   availableFilters: typeof FILTERS;
   activeCategory: CategoryFilter;
   query: string;
+  /** Non-null when the left rail shows committed global-search results. */
+  searchResultsQuery?: string | null;
   highlightedPlaceId: string | null;
   previewPlaceId: string | null;
   isMobileSheet: boolean;
@@ -80,18 +122,68 @@ export function PlacesSidebar({
   onNavigatePlace: (place: CuratedPlace) => void;
   onClearSelection: (replaceHistory?: boolean) => void;
   onChangeCategory: (category: CategoryFilter) => void;
+  onExitSearchResults?: () => void;
   onOpenPhoto: (index: number) => void;
   onOpenAbout: () => void;
   onOpenContact: () => void;
   onSetHighlightedPlaceId: (updater: string | null | ((current: string | null) => string | null)) => void;
+  architectsMode?: boolean;
+  architects?: ArchitectCollection[];
+  architectQuery?: string;
+  selectedArchitect?: ArchitectCollection | null;
+  architectProjects?: GlobalPlaceHit[];
+  architectCatalogLoading?: boolean;
+  architectProjectsLoading?: boolean;
+  architectProjectKey?: string | null;
+  architectHighlightedKey?: string | null;
+  onChangeArchitectQuery?: (query: string) => void;
+  onSelectArchitect?: (architect: ArchitectCollection) => void;
+  onBackToArchitects?: () => void;
+  onSelectArchitectProject?: (hit: GlobalPlaceHit) => void;
+  onHoverArchitectProject?: (hit: GlobalPlaceHit, hovered: boolean) => void;
+  /** Search reading: fly the map to this place without leaving the article. */
+  onShowOnMap?: () => void;
+  /** Search reading: open the place's city guide when it differs from the active guide. */
+  onExploreCity?: () => void;
+  /** Place card: jump to this architect / bureau in Architects mode. */
+  onOpenArchitect?: (credit: { id?: string; name: string }) => void;
+  /** Dim the guide while search owns the right panel; click returns to the guide. */
+  searchScrim?: boolean;
+  onDismissSearch?: () => void;
+  /** Scroll the place grid so this card is in view (Explore city guide). */
+  scrollToPlaceId?: string | null;
+  onScrollToPlaceDone?: () => void;
 }) {
+  const showingSearchResults = searchResultsQuery !== null;
+  /** Architects: map place card on the left (not a bureau project). */
+  const architectsMapPlaceDetail =
+    architectsMode && !architectProjectKey && !detailBackLabel && Boolean(detailPlace);
   const filterBarRef = useRef<HTMLDivElement | null>(null);
+  const categoryInfoRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const savedListScrollTopRef = useRef(0);
-  // Typing temporarily reveals the result cards without clearing the selected marker or route.
-  const shownDetailPlace = !freezeList && !query.trim() ? detailPlace : null;
+  const shownDetailPlace = !freezeList ? detailPlace : null;
+  const suppressPlaceNav = Boolean(detailBackLabel || architectProjectKey || architectsMapPlaceDetail);
+  // Place detail always uses the left panel — in every mode.
+  const showPlaceDetail = Boolean(shownDetailPlace);
   // Where the selected tab's underline sits, as a slice of the full-row rule.
   const [rule, setRule] = useState<{ x: number; scale: number } | null>(null);
+  const [categoryInfoOpen, setCategoryInfoOpen] = useState(false);
+
+  useEffect(() => {
+    if (!categoryInfoOpen) return;
+    const dismiss = (event: PointerEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+      if (event instanceof PointerEvent && categoryInfoRef.current?.contains(event.target as Node)) return;
+      setCategoryInfoOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', dismiss);
+    };
+  }, [categoryInfoOpen]);
 
   const measureRule = useCallback(() => {
     const bar = filterBarRef.current;
@@ -100,15 +192,16 @@ export function PlacesSidebar({
       setRule((current) => (current ? null : current));
       return;
     }
-    const barBox = bar.getBoundingClientRect();
+    const stage = bar.querySelector<HTMLElement>('.v2-filter-stage');
+    if (!stage) return;
+    const stageBox = stage.getBoundingClientRect();
     // Measured from layout so the underline remains stable while the filter row scrolls.
     const filters = active.parentElement as HTMLElement;
     const tabLeft = filters.getBoundingClientRect().left + active.offsetLeft - filters.scrollLeft;
-    const pad = parseFloat(getComputedStyle(bar).paddingLeft) || 0;
-    const width = barBox.width - pad * 2;
+    const width = stageBox.width;
     if (width <= 0) return;
     const next = {
-      x: tabLeft - barBox.left - pad,
+      x: tabLeft - stageBox.left,
       scale: active.offsetWidth / width
     };
     setRule((current) =>
@@ -139,19 +232,43 @@ export function PlacesSidebar({
     };
   }, [measureRule, cityPending, shownDetailPlace]);
 
-  // A category or query produces a new card order. Start it at the top before paint.
+  // A category, query or searched area produces a new card order. Start it at the top before paint.
   useLayoutEffect(() => {
+    if (scrollToPlaceId) return;
     const list = resultsRef.current;
     savedListScrollTopRef.current = 0;
     if (list) list.scrollTop = 0;
-  }, [activeCategory, query]);
+  }, [activeCategory, query, resultsVersion, scrollToPlaceId]);
 
   // Opening a detail unmounts the list. Restore the exact previous scroll position when it returns.
   useLayoutEffect(() => {
     if (shownDetailPlace || freezeList) return;
+    if (scrollToPlaceId) return;
     const list = resultsRef.current;
     if (list) list.scrollTop = savedListScrollTopRef.current;
-  }, [shownDetailPlace, freezeList]);
+  }, [shownDetailPlace, freezeList, scrollToPlaceId]);
+
+  // Explore city guide: land the feed on the target card after the category list mounts.
+  useLayoutEffect(() => {
+    if (!scrollToPlaceId || shownDetailPlace || freezeList || cityPending) return;
+    const row = document.getElementById(`v2-place-${scrollToPlaceId}`);
+    const list = resultsRef.current;
+    if (!row || !list) return;
+    const frame = requestAnimationFrame(() => {
+      row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      savedListScrollTopRef.current = list.scrollTop;
+      onScrollToPlaceDone?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    scrollToPlaceId,
+    shownDetailPlace,
+    freezeList,
+    cityPending,
+    activeCategory,
+    resultsVersion,
+    onScrollToPlaceDone
+  ]);
 
   // A search that falls short says so once, then the list carries on with what is worth seeing instead.
   const shownQuery = query.trim().length > 40 ? `${query.trim().slice(0, 40)}…` : query.trim();
@@ -176,10 +293,18 @@ export function PlacesSidebar({
   return (
     <aside
       ref={sheet.asideRef as Ref<HTMLElement>}
-      className={`v2-sidebar${shownDetailPlace ? ' is-detail' : ''}`}
+      className={`v2-sidebar${shownDetailPlace ? ' is-detail' : ''}${isWorldMode ? ' is-world' : ''}`}
       aria-label={shownDetailPlace ? shownDetailPlace.title : `${activeCity.name} places`}
       onPointerDown={isMobileSheet ? sheet.onSheetMouseDown : undefined}
       onClickCapture={sheet.onAsideClickCapture}>
+      {searchScrim && onDismissSearch ? (
+        <button
+          type="button"
+          className="v2-sidebar-search-scrim"
+          aria-label="Return to city guide"
+          onClick={onDismissSearch}
+        />
+      ) : null}
       {isMobileSheet ? (
         <button
           type="button"
@@ -195,45 +320,60 @@ export function PlacesSidebar({
           <span />
         </button>
       ) : null}
-      {shownDetailPlace ? (
+      {showPlaceDetail && shownDetailPlace ? (
         <PlaceDetail
           key={shownDetailPlace.id}
           place={shownDetailPlace}
-          city={activeCity}
-          previousPlace={previousPlace}
-          nextPlace={nextPlace}
-          placePosition={placePosition}
-          placeCount={placeCount}
+          city={detailCity ?? activeCity}
+          previousPlace={suppressPlaceNav ? null : previousPlace}
+          nextPlace={suppressPlaceNav ? null : nextPlace}
+          placePosition={suppressPlaceNav ? null : placePosition}
+          placeCount={suppressPlaceNav ? 0 : placeCount}
+          sequenceLabel={sequenceLabel}
           onNavigatePlace={onNavigatePlace}
           onBack={() => {
             if (isMobileSheet) sheet.changeSheetLevel('half');
             onClearSelection(true);
           }}
           onOpenPhoto={onOpenPhoto}
-          onOpenMenu={() => {
-            if (isMobileSheet && sheetLevel === 'peek') sheet.changeSheetLevel('half');
-          }}
-          onOpenAbout={onOpenAbout}
-          onOpenContact={onOpenContact}
+          backLabel={
+            detailBackLabel ??
+            (architectProjectKey || architectsMapPlaceDetail || showingSearchResults ? 'Back' : 'All places')
+          }
+          onShowOnMap={detailBackLabel ? onShowOnMap : undefined}
+          onExploreCity={
+            architectProjectKey && detailCity && detailCity.id !== WORLD_CITY_ID
+              ? onExploreCity
+              : detailBackLabel && detailCity && detailCity.id !== activeCity.id
+                ? onExploreCity
+                : undefined
+          }
+          exploreCityLabel={
+            architectProjectKey && detailCity && detailCity.id !== WORLD_CITY_ID
+              ? `${detailCity.name} city guide`
+              : undefined
+          }
+          onOpenArchitect={onOpenArchitect}
         />
       ) : (
         <>
           <header className="v2-sidebar-header">
             <div className="v2-brand">
               <Archi2goLogo />
-              <span className="v2-edition">City guide</span>
+              <span className="v2-edition">{architectsMode ? 'Architects' : 'City guide'}</span>
             </div>
 
             <CitySelect
               cities={cities}
               city={activeCity}
-              pending={cityPending}
+              architectsMode={architectsMode}
+              pending={cityPending && !architectsMode}
               onSelect={onSelectCity}
               onOpen={() => {
                 if (isMobileSheet && sheetLevel === 'peek') sheet.changeSheetLevel('half');
               }}
               forceOpen={loadingMode === 'cities'}
-              forceLoading={previewLoading}
+              forceLoading={previewLoading && !architectsMode}
             />
 
             <AppMenu
@@ -244,97 +384,182 @@ export function PlacesSidebar({
               onContact={onOpenContact}
             />
 
-            <h1 className="v2-visually-hidden">{activeCity.name} places</h1>
+            <h1 className="v2-visually-hidden">
+              {architectsMode
+                ? 'Architects'
+                : isWorldMode
+                  ? 'Modern architecture between cities'
+                  : `${activeCity.name} places`}
+            </h1>
 
-            {/* Search lives on the map; this row remains the category control for the result list. */}
-            <div
-              ref={filterBarRef}
-              className="v2-filter-bar"
-              style={
-                rule
-                  ? ({ '--rule-x': `${rule.x}px`, '--rule-scale': rule.scale } as CSSProperties)
-                  : undefined
-              }>
-              <div className="v2-filter-stage">
-                <div className="v2-filters" role="group" aria-label="Filter places by category">
-                  {availableFilters.map((filter) => (
-                    <button
-                      key={filter.value}
-                      className={activeCategory === filter.value ? 'is-active' : ''}
-                      type="button"
-                      onClick={() => {
-                        onChangeCategory(filter.value);
-                        // Same category again still means "back to the top of this list".
-                        if (resultsRef.current) resultsRef.current.scrollTop = 0;
-                      }}
-                      aria-pressed={activeCategory === filter.value}>
-                      {filter.label}
+            {!architectsMode ? (
+              showingSearchResults ? (
+                <div className="v2-between-heading">
+                  <span>
+                    {searchResultsQuery
+                      ? `Results for “${searchResultsQuery.length > 28 ? `${searchResultsQuery.slice(0, 28)}…` : searchResultsQuery}”`
+                      : 'Search results'}
+                  </span>
+                  {onExitSearchResults ? (
+                    <button type="button" className="v2-architects-trigger" onClick={onExitSearchResults}>
+                      City guide
                     </button>
-                  ))}
+                  ) : null}
                 </div>
-              </div>
-
-              <span
-                className={`v2-filter-rule${rule ? '' : ' is-unmarked'}`}
-                aria-hidden="true"
-              />
-            </div>
-          </header>
-
-          <div
-            ref={resultsRef}
-            className="v2-results"
-            role="region"
-            aria-label="Places list"
-            aria-live="polite"
-            aria-busy={cityPending}
-            onScroll={(event) => {
-              savedListScrollTopRef.current = event.currentTarget.scrollTop;
-            }}>
-            {cityPending ? (
-              <PlaceListSkeleton />
-            ) : search.places.length === 0 ? (
-              <div className="v2-empty">
-                <strong>No places yet</strong>
-                <span>This guide has no places to show.</span>
-              </div>
-            ) : (
-              <>
-                {note ? (
-                  <div className="v2-empty is-note">
-                    <strong>{note.title}</strong>
-                    <span>{note.text}</span>
-                  </div>
-                ) : null}
-                {search.sections.map((section, index) => (
-                  <Fragment key={section.kind}>
-                    {sectionHeading(section, index) ? (
-                      <h2 className="v2-results-heading">{sectionHeading(section, index)}</h2>
-                    ) : null}
-                    <div className="v2-place-grid">
-                      {section.places.map((place) => (
-                        <PlaceCard
-                          key={place.id}
-                          place={place}
-                          highlighted={highlightedPlaceId === place.id || previewPlaceId === place.id}
-                          onSelect={(selectedPlace) => {
-                            savedListScrollTopRef.current = resultsRef.current?.scrollTop ?? 0;
-                            onSelectPlace(selectedPlace);
+              ) : isWorldMode ? (
+                <div className="v2-between-heading">
+                  <span>Modern architecture</span>
+                </div>
+              ) : (
+                <div
+                  ref={filterBarRef}
+                  className="v2-filter-bar"
+                  style={
+                    rule
+                      ? ({ '--rule-x': `${rule.x}px`, '--rule-scale': rule.scale } as CSSProperties)
+                      : undefined
+                  }>
+                  <div className="v2-filter-stage">
+                    <div className="v2-filters" role="group" aria-label="Filter places by category">
+                      {availableFilters.map((filter) => (
+                        <button
+                          key={filter.value}
+                          className={activeCategory === filter.value ? 'is-active' : ''}
+                          type="button"
+                          onClick={() => {
+                            onChangeCategory(filter.value);
+                            if (resultsRef.current) resultsRef.current.scrollTop = 0;
                           }}
-                          onMouseEnter={() => onSetHighlightedPlaceId(place.id)}
-                          onMouseLeave={() =>
-                            onSetHighlightedPlaceId((current) =>
-                              current === place.id && previewPlaceId !== place.id ? null : current
-                            )
-                          }
-                        />
+                          aria-pressed={activeCategory === filter.value}>
+                          {filter.label}
+                        </button>
                       ))}
                     </div>
-                  </Fragment>
-                ))}
-              </>
-            )}
-          </div>
+                  </div>
+
+                  <div ref={categoryInfoRef} className="v2-category-info">
+                    <button
+                      type="button"
+                      className="v2-category-info-trigger"
+                      onClick={() => setCategoryInfoOpen((current) => !current)}
+                      aria-label="About place categories"
+                      aria-expanded={categoryInfoOpen}
+                      aria-describedby={categoryInfoOpen ? 'v2-category-info-tooltip' : undefined}>
+                      <Icon name="info" />
+                    </button>
+                    {categoryInfoOpen ? (
+                      <div id="v2-category-info-tooltip" className="v2-category-info-tooltip" role="tooltip">
+                        <strong>About categories</strong>
+                        <dl>
+                          {FILTERS.map((filter) => (
+                            <div key={filter.value}>
+                              <dt>{filter.label}</dt>
+                              <dd>{filter.description}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <span
+                    className={`v2-filter-rule${rule ? '' : ' is-unmarked'}`}
+                    aria-hidden="true"
+                  />
+                </div>
+              )
+            ) : null}
+          </header>
+
+          {architectsMode ? (
+            <ArchitectsPanel
+              architects={architects}
+              query={architectQuery}
+              selectedArchitect={selectedArchitect}
+              projects={architectProjects}
+              catalogLoading={architectCatalogLoading}
+              projectsLoading={architectProjectsLoading}
+              selectedProjectKey={architectProjectKey}
+              highlightedKey={architectHighlightedKey}
+              onChangeQuery={onChangeArchitectQuery ?? (() => undefined)}
+              onSelectArchitect={onSelectArchitect ?? (() => undefined)}
+              onBackToArchitects={onBackToArchitects ?? (() => undefined)}
+              onSelectProject={onSelectArchitectProject ?? (() => undefined)}
+              onHoverProject={onHoverArchitectProject ?? (() => undefined)}
+            />
+          ) : (
+            <div
+              ref={resultsRef}
+              className="v2-results"
+              role="region"
+              aria-label="Places list"
+              aria-live="polite"
+              aria-busy={cityPending}
+              onScroll={(event) => {
+                savedListScrollTopRef.current = event.currentTarget.scrollTop;
+              }}>
+              {cityPending ? (
+                <PlaceListSkeleton />
+              ) : search.places.length === 0 ? (
+                <div className="v2-empty">
+                  <strong>
+                    {isWorldMode
+                      ? 'No architecture in this area'
+                      : activeCategory !== 'all'
+                        ? 'No places in this category'
+                        : 'No places yet'}
+                  </strong>
+                  <span>
+                    {isWorldMode
+                      ? 'Turn off Filter by map area, or pan to another region.'
+                      : activeCategory !== 'all'
+                        ? `There are no ${categoryLabel.toLowerCase()} places in ${activeCity.name} yet.`
+                        : 'This guide has no places to show.'}
+                  </span>
+                  {!isWorldMode && activeCategory !== 'all' ? (
+                    <button type="button" onClick={() => onChangeCategory('all')}>
+                      Show all places
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <div key={resultsVersion} className="v2-results-body">
+                  {note ? (
+                    <div className="v2-empty is-note">
+                      <strong>{note.title}</strong>
+                      <span>{note.text}</span>
+                    </div>
+                  ) : null}
+                  {search.sections.map((section, index) => (
+                    <Fragment key={section.kind}>
+                      {sectionHeading(section, index) ? (
+                        <h2 className="v2-results-heading">{sectionHeading(section, index)}</h2>
+                      ) : null}
+                      <div className="v2-place-grid">
+                        {section.places.map((place) => (
+                          <PlaceCard
+                            key={place.id}
+                            place={place}
+                            highlighted={highlightedPlaceId === place.id || previewPlaceId === place.id}
+                            onSelect={(selectedPlace) => {
+                              savedListScrollTopRef.current = resultsRef.current?.scrollTop ?? 0;
+                              onSelectPlace(selectedPlace);
+                            }}
+                            onMouseEnter={() => onSetHighlightedPlaceId(place.id)}
+                            onMouseLeave={() =>
+                              onSetHighlightedPlaceId((current) =>
+                                current === place.id && previewPlaceId !== place.id ? null : current
+                              )
+                            }
+                          />
+                        ))}
+                      </div>
+                    </Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
 

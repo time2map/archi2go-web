@@ -4,11 +4,37 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
+import { WORLD_CITY_ID } from '../data/adapt';
 import type { CitySummary } from '../places';
+import { ARCHITECTS_MODE_ID } from './config';
 import { CityListSkeleton, Icon, V2Image } from './ui';
+
+const ARCHITECTS_OPTION: CitySummary = {
+  id: ARCHITECTS_MODE_ID,
+  name: 'Architects',
+  country: 'Architects & studios',
+  updated: '',
+  placeCount: 0,
+  art: '#1a1a18',
+  center: [0, 0]
+};
 
 function CityThumb({ city }: { city: CitySummary }) {
   const [coverReady, setCoverReady] = useState(false);
+  if (city.id === ARCHITECTS_MODE_ID) {
+    return (
+      <span className="v2-city-thumb is-architects" aria-hidden="true">
+        <Icon name="studio" />
+      </span>
+    );
+  }
+  if (city.id === WORLD_CITY_ID) {
+    return (
+      <span className="v2-city-thumb is-world" aria-hidden="true">
+        <Icon name="location" />
+      </span>
+    );
+  }
   return (
     <span
       className={`v2-city-thumb${coverReady ? ' has-image' : ''}`}
@@ -27,6 +53,7 @@ function CityThumb({ city }: { city: CitySummary }) {
 export function CitySelect({
   cities,
   city,
+  architectsMode = false,
   onSelect,
   onOpen,
   pending = false,
@@ -35,12 +62,30 @@ export function CitySelect({
 }: {
   cities: CitySummary[];
   city: CitySummary;
+  /** When true, the trigger shows Architects as the active explore mode. */
+  architectsMode?: boolean;
   onSelect: (cityId: string) => void;
   onOpen?: () => void;
   pending?: boolean;
   forceOpen?: boolean;
   forceLoading?: boolean;
 }) {
+  const worldOption: CitySummary =
+    city.id === WORLD_CITY_ID
+      ? { ...city, name: 'Between cities', country: 'Worldwide' }
+      : {
+          id: WORLD_CITY_ID,
+          name: 'Between cities',
+          country: 'Worldwide',
+          updated: '',
+          placeCount: 0,
+          art: '#1a1a18',
+          center: [0, 0]
+        };
+  const options = [ARCHITECTS_OPTION, worldOption, ...cities];
+  const selectedId = architectsMode ? ARCHITECTS_MODE_ID : city.id;
+  const selectedOption =
+    options.find((item) => item.id === selectedId) ?? (architectsMode ? ARCHITECTS_OPTION : city);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -49,10 +94,10 @@ export function CitySelect({
   const [activeIndex, setActiveIndex] = useState(() =>
     Math.max(
       0,
-      cities.findIndex((item) => item.id === city.id)
+      options.findIndex((item) => item.id === selectedId)
     )
   );
-  const selectedIndex = cities.findIndex((item) => item.id === city.id);
+  const selectedIndex = options.findIndex((item) => item.id === selectedId);
 
   const open = () => {
     setActiveIndex(Math.max(0, selectedIndex));
@@ -68,8 +113,8 @@ export function CitySelect({
   };
 
   const choose = (index: number) => {
-    const next = cities[index];
-    if (next && next.id !== city.id) onSelect(next.id);
+    const next = options[index];
+    if (next && next.id !== selectedId) onSelect(next.id);
     close();
   };
 
@@ -79,7 +124,7 @@ export function CitySelect({
       setMenuReady(false);
       return;
     }
-    const urls = cities.map((item) => item.cover?.thumb).filter((url): url is string => Boolean(url));
+    const urls = options.map((item) => item.cover?.thumb).filter((url): url is string => Boolean(url));
     if (urls.length === 0) {
       setMenuReady(true);
       return;
@@ -156,7 +201,7 @@ export function CitySelect({
   };
 
   const onListKeyDown = (event: ReactKeyboardEvent<HTMLUListElement>) => {
-    const last = cities.length - 1;
+    const last = options.length - 1;
     const moveActive = (index: number) => {
       setActiveIndex(index);
       scrollOptionIntoMenu(index);
@@ -198,9 +243,9 @@ export function CitySelect({
     if (event.key.length === 1 && /\S/.test(event.key)) {
       const letter = event.key.toLocaleLowerCase();
       const start = activeIndex + 1;
-      const ordered = [...cities.slice(start), ...cities.slice(0, start)];
+      const ordered = [...options.slice(start), ...options.slice(0, start)];
       const match = ordered.find((item) => item.name.toLocaleLowerCase().startsWith(letter));
-      if (match) moveActive(cities.indexOf(match));
+      if (match) moveActive(options.indexOf(match));
     }
   };
 
@@ -211,11 +256,11 @@ export function CitySelect({
       <span
         className="v2-visually-hidden"
         id="v2-city-select-label">
-        City
+        City or mode
       </span>
       <button
         ref={triggerRef}
-        className={`v2-city-trigger${pending ? ' is-pending' : ''}`}
+        className={`v2-city-trigger${pending ? ' is-pending' : ''}${architectsMode ? ' is-architects' : ''}`}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
@@ -231,7 +276,7 @@ export function CitySelect({
             <span className="v2-skeleton" />
           </span>
         ) : (
-          <CityThumb city={city} />
+          <CityThumb city={selectedOption} />
         )}
         <span
           className="v2-city-trigger-copy"
@@ -241,12 +286,16 @@ export function CitySelect({
               <span className="v2-skel-line is-meta" />
               <span className="v2-skel-line is-title" />
             </>
+          ) : architectsMode ? (
+            <strong>Architects</strong>
           ) : (
             <>
               <small>
-                {city.country}, {city.placeCount} places
+                {city.id === WORLD_CITY_ID
+                  ? `${city.placeCount} places`
+                  : `${city.country}, ${city.placeCount} places`}
               </small>
-              <strong>{city.name}</strong>
+              <strong>{city.id === WORLD_CITY_ID ? 'Between cities' : city.name}</strong>
             </>
           )}
         </span>
@@ -261,32 +310,42 @@ export function CitySelect({
           tabIndex={-1}
           aria-labelledby="v2-city-select-label"
           aria-busy={!menuReady || forceLoading}
-          aria-activedescendant={menuReady ? `v2-city-option-${cities[activeIndex]?.id}` : undefined}
+          aria-activedescendant={menuReady ? `v2-city-option-${options[activeIndex]?.id}` : undefined}
           onKeyDown={onListKeyDown}>
           {forceLoading || !menuReady ? (
-            <CityListSkeleton count={cities.length} />
+            <CityListSkeleton count={options.length} />
           ) : (
-            cities.map((item, index) => {
-              const isSelected = item.id === city.id;
+            options.map((item, index) => {
+              const isSelected = item.id === selectedId;
+              const isWorld = item.id === WORLD_CITY_ID;
+              const isArchitects = item.id === ARCHITECTS_MODE_ID;
               return (
                 <li
                   key={item.id}
                   id={`v2-city-option-${item.id}`}
                   role="option"
                   aria-selected={isSelected}
-                  className={`${index === activeIndex ? 'is-active' : ''}${isSelected ? ' is-selected' : ''}`}
+                  className={`${index === activeIndex ? 'is-active' : ''}${isSelected ? ' is-selected' : ''}${isWorld ? ' is-world' : ''}${isArchitects ? ' is-architects' : ''}`}
                   onPointerMove={() => setActiveIndex(index)}
                   onClick={() => choose(index)}>
                   <CityThumb city={item} />
                   <span className="v2-city-option-copy">
                     <strong>{item.name}</strong>
-                    <small>{item.country}</small>
+                    <small>
+                      {isArchitects
+                        ? 'Projects by architects and studios'
+                        : isWorld
+                          ? 'Architecture outside city guides'
+                          : item.country}
+                    </small>
                   </span>
-                  <span
-                    className="v2-city-option-count"
-                    aria-label={`${item.placeCount} places`}>
-                    {item.placeCount}
-                  </span>
+                  {isArchitects || (isWorld && item.placeCount === 0) ? null : (
+                    <span
+                      className="v2-city-option-count"
+                      aria-label={`${item.placeCount} places`}>
+                      {item.placeCount}
+                    </span>
+                  )}
                   <span className="v2-city-option-check">{isSelected ? <Icon name="check" /> : null}</span>
                 </li>
               );

@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 
-const DEFAULT_BACKEND_URL = 'https://achetut-back.time2map.com';
+const DEFAULT_BACKEND_URL = 'https://api.archi2go.com';
 
 // iOS Safari can run Mapbox worker requests before the worker receives its referrer,
 // which crashes on `undefined.startsWith`. Fall back to the page origin (same as the worker's).

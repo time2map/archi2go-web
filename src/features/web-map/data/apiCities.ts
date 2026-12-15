@@ -1,7 +1,8 @@
 import { env } from '@shared/config/env';
-import type { CitySummary, CuratedCity, CuratedPlace } from '../places';
+import type { CitySummary, CuratedCity, CuratedPlace, PlaceGeometry, PlaceGeometryKind } from '../places';
 import {
   CityNotFoundError,
+  WORLD_CITY_ID,
   adaptPhoto,
   buildCity,
   buildPlace,
@@ -11,6 +12,8 @@ import {
   type ContentSource
 } from './adapt';
 
+export { WORLD_CITY_ID };
+
 type ApiMarker = {
   lat: number;
   lng: number;
@@ -19,15 +22,44 @@ type ApiMarker = {
   approximate: boolean;
 };
 
-type ApiPhoto = ContentPhoto & { source?: string };
+type ApiPoint = {
+  lat: number;
+  lng: number;
+  name?: string | null;
+};
 
-type ApiCity = {
+type ApiShapeGeometry = {
+  type: string;
+  coordinates: unknown;
+};
+
+type ApiShape = {
+  name?: string | null;
+  kind: 'line' | 'area' | 'point';
+  lat?: number;
+  lng?: number;
+  geometry?: ApiShapeGeometry | null;
+};
+
+type ApiPhoto = ContentPhoto & {
+  source?: 'commons' | 'flickr' | 'unsplash';
+  nonCommercial?: boolean;
+  flickr?: string;
+  unsplash?: string;
+};
+
+type ApiCitySummary = {
   id: string;
   name: string;
   updated: string;
   places: number;
-  bbox: [west: number, south: number, east: number, north: number];
+  bbox: [west: number, south: number, east: number, north: number] | null;
   cover?: (ApiPhoto & { placeId?: string; placeTitle?: string }) | null;
+};
+
+type ApiArchitectCredit = {
+  id: string;
+  name: string;
 };
 
 type ApiPlace = {
@@ -36,6 +68,8 @@ type ApiPlace = {
   votes: number;
   title: string;
   architect?: string | null;
+  /** Split credits with catalog ids — preferred over parsing `architect` byline. */
+  architects?: ApiArchitectCredit[] | null;
   year?: string | null;
   area?: string | null;
   group?: string | null;
@@ -44,19 +78,25 @@ type ApiPlace = {
   note?: string | null;
   marker?: ApiMarker | null;
   markers?: (ApiMarker | null)[];
+  points?: (ApiPoint | null)[];
+  shapes?: (ApiShape | null)[];
   photos?: ApiPhoto[];
 };
 
 type ApiCityPlaces = {
-  city: ApiCity;
+  city: ApiCitySummary;
   sources: Record<string, ContentSource>;
   places: ApiPlace[];
 };
 
-// In dev the Vite server proxies /api to the backend, which doesn't allow CORS from localhost.
-const API_BASE = import.meta.env.DEV
-  ? ''
-  : (env.archi2goBackUrl || 'https://achetut-back.time2map.com').replace(/\/+$/, '');
+type ApiWorldPlaces = {
+  world: ApiCitySummary;
+  sources: Record<string, ContentSource>;
+  places: ApiPlace[];
+};
+
+// The backend doesn't allow CORS from localhost: in dev Vite proxies /api to the same backend.
+const API_BASE = import.meta.env.DEV ? '' : (env.archi2goBackUrl || 'https://api.archi2go.com').replace(/\/+$/, '');
 
 async function getJson<T>(path: string, notFound?: () => Error): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, { headers: { Accept: 'application/json' } });
@@ -65,16 +105,125 @@ async function getJson<T>(path: string, notFound?: () => Error): Promise<T> {
   return (await response.json()) as T;
 }
 
-function markerCoordinates(place: ApiPlace): [number, number] | null {
+function isFiniteLngLat(lng: unknown, lat: unknown): lng is number {
+  return typeof lng === 'number' && typeof lat === 'number' && Number.isFinite(lng) && Number.isFinite(lat);
+}
+
+function walkCoords(node: unknown, visit: (lng: number, lat: number) => void) {
+  if (!Array.isArray(node) || node.length === 0) return;
+  if (typeof node[0] === 'number' && typeof node[1] === 'number') {
+    if (isFiniteLngLat(node[0], node[1])) visit(node[0], node[1]);
+    return;
+  }
+  for (const child of node) walkCoords(child, visit);
+}
+
+function geometryBoundsCenter(geometry: ApiShapeGeometry): [number, number] | null {
+  let minLng = Infinity;
+  let minLat = Infinity;
+  let maxLng = -Infinity;
+  let maxLat = -Infinity;
+  let count = 0;
+  walkCoords(geometry.coordinates, (lng, lat) => {
+    count += 1;
+    minLng = Math.min(minLng, lng);
+    minLat = Math.min(minLat, lat);
+    maxLng = Math.max(maxLng, lng);
+    maxLat = Math.max(maxLat, lat);
+  });
+  if (!count) return null;
+  return [(minLng + maxLng) / 2, (minLat + maxLat) / 2];
+}
+
+function parseDrawableGeometry(geometry: ApiShapeGeometry | null | undefined): PlaceGeometry | null {
+  if (!geometry || !geometry.type || geometry.coordinates == null) return null;
+  if (
+    geometry.type === 'LineString' ||
+    geometry.type === 'MultiLineString' ||
+    geometry.type === 'Polygon' ||
+    geometry.type === 'MultiPolygon'
+  ) {
+    return geometry as PlaceGeometry;
+  }
+  return null;
+}
+
+function primaryShape(place: ApiPlace): ApiShape | null {
+  const shapes = place.shapes?.filter(Boolean) ?? [];
+  return (
+    shapes.find((shape) => shape && (shape.kind === 'line' || shape.kind === 'area') && parseDrawableGeometry(shape.geometry)) ??
+    null
+  );
+}
+
+function placeLocation(place: ApiPlace): {
+  coordinates: [number, number] | null;
+  geometryKind: PlaceGeometryKind;
+  geometry?: PlaceGeometry;
+} {
+  const shape = primaryShape(place);
+  const geometry = shape ? parseDrawableGeometry(shape.geometry) : null;
+  if (shape && geometry) {
+    const fromShape =
+      isFiniteLngLat(shape.lng, shape.lat) ? ([shape.lng, shape.lat] as [number, number]) : geometryBoundsCenter(shape.geometry!);
+    return {
+      coordinates: fromShape,
+      geometryKind: shape.kind === 'area' ? 'area' : 'line',
+      geometry
+    };
+  }
+
   const marker = place.marker ?? place.markers?.find(Boolean);
-  if (!marker || !Number.isFinite(marker.lng) || !Number.isFinite(marker.lat)) return null;
-  return [marker.lng, marker.lat];
+  if (marker && isFiniteLngLat(marker.lng, marker.lat)) {
+    return { coordinates: [marker.lng, marker.lat], geometryKind: 'point' };
+  }
+
+  const point = place.points?.find((item) => item && isFiniteLngLat(item.lng, item.lat));
+  if (point) return { coordinates: [point.lng, point.lat], geometryKind: 'point' };
+
+  return { coordinates: null, geometryKind: 'point' };
+}
+
+function adaptGuide(
+  guide: { id: string; name: string; updated: string; cover?: ApiPhoto | null },
+  sources: Record<string, ContentSource>,
+  places: ApiPlace[],
+  fallbackWhy?: string
+): CuratedCity {
+  const adapted = places
+    .map((place, index) => {
+      const location = placeLocation(place);
+      return buildPlace(
+        {
+          ...place,
+          coordinates: location.coordinates,
+          geometryKind: location.geometryKind,
+          geometry: location.geometry
+        },
+        sources,
+        index,
+        fallbackWhy
+      );
+    })
+    .filter((place): place is CuratedPlace => place !== null);
+  return buildCity(
+    {
+      id: guide.id,
+      name: guide.name,
+      updated: guide.updated,
+      cover: guide.cover ? adaptPhoto(guide.cover) : undefined
+    },
+    adapted
+  );
 }
 
 export async function fetchApiCitySummaries(): Promise<CitySummary[]> {
-  const { cities } = await getJson<{ cities: ApiCity[] }>('/api/cities');
+  const { cities } = await getJson<{ cities: ApiCitySummary[] }>('/api/cities');
   return cities.map((city) => {
-    const [west, south, east, north] = city.bbox;
+    const bbox = city.bbox;
+    const center: [number, number] = bbox
+      ? [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2]
+      : [0, 0];
     return {
       id: city.id,
       name: city.name,
@@ -83,27 +232,328 @@ export async function fetchApiCitySummaries(): Promise<CitySummary[]> {
       placeCount: city.places,
       cover: city.cover ? adaptPhoto(city.cover) : undefined,
       art: cityArt(city.id),
-      center: [(west + east) / 2, (south + north) / 2]
+      center
     };
   });
 }
 
 export async function fetchApiCity(cityId: string): Promise<CuratedCity> {
+  // Default places payload omits shapes[].geometry; geometry=1 includes drawable line/area coords.
   const data = await getJson<ApiCityPlaces>(
-    `/api/cities/${encodeURIComponent(cityId)}/places`,
+    `/api/cities/${encodeURIComponent(cityId)}/places?geometry=1`,
     () => new CityNotFoundError(cityId)
   );
   // The API already returns places ordered by rank.
-  const places = data.places
-    .map((place, index) => buildPlace({ ...place, coordinates: markerCoordinates(place) }, data.sources, index))
-    .filter((place): place is CuratedPlace => place !== null);
-  return buildCity(
-    {
-      id: data.city.id,
-      name: data.city.name,
-      updated: data.city.updated,
-      cover: data.city.cover ? adaptPhoto(data.city.cover) : undefined
-    },
-    places
+  return adaptGuide(data.city, data.sources, data.places);
+}
+
+/** Beyond cities: top-firm works outside curated city guides, for the overview map. */
+export async function fetchApiWorld(): Promise<CuratedCity> {
+  const data = await getJson<ApiWorldPlaces>('/api/world?geometry=1', () => new CityNotFoundError(WORLD_CITY_ID));
+  return adaptGuide(
+    data.world,
+    data.sources,
+    data.places.filter((place) => place.group === 'architecture'),
+    'A notable work of modern architecture beyond the city guides.'
   );
+}
+
+type ApiSinglePlace = {
+  city: ApiCitySummary;
+  sources: Record<string, ContentSource>;
+  place: ApiPlace;
+};
+
+export type SinglePlaceResult = {
+  city: CuratedCity;
+  place: CuratedPlace;
+};
+
+/** One place with geometry — `GET /api/cities/:id/places/:placeId` or `/api/world/places/:placeId`. */
+export async function fetchApiPlace(cityId: string, placeId: string): Promise<SinglePlaceResult> {
+  const path =
+    cityId === WORLD_CITY_ID
+      ? `/api/world/places/${encodeURIComponent(placeId)}?geometry=1`
+      : `/api/cities/${encodeURIComponent(cityId)}/places/${encodeURIComponent(placeId)}?geometry=1`;
+  const data = await getJson<ApiSinglePlace>(path, () => new CityNotFoundError(`${cityId}/${placeId}`));
+  const fallbackWhy =
+    data.city.id === WORLD_CITY_ID
+      ? 'A notable work of modern architecture beyond the city guides.'
+      : undefined;
+  const adapted = adaptGuide(data.city, data.sources, [data.place], fallbackWhy);
+  const place = adapted.places[0];
+  if (!place) throw new CityNotFoundError(`${cityId}/${placeId}`);
+  return {
+    city: {
+      ...adapted,
+      placeCount: typeof data.city.places === 'number' ? data.city.places : adapted.placeCount
+    },
+    place
+  };
+}
+
+type ApiSearchCity = {
+  id: string;
+  name: string;
+  country?: string;
+};
+
+/** Lightweight hit for the search dropdown — full place loads on select. */
+type ApiSearchHit = {
+  key: string;
+  title: string;
+  year?: string | null;
+  area?: string | null;
+  photo?: ApiPhoto | null;
+  city: ApiSearchCity;
+};
+
+type ApiSearchGroup = {
+  kind: 'current' | 'cities' | 'world' | 'similar';
+  label: string;
+  hits: ApiSearchHit[];
+};
+
+type ApiSearchPlaces = {
+  query: string;
+  status: 'results' | 'similar' | 'empty';
+  groups: ApiSearchGroup[];
+};
+
+export type SearchPlaceHit = {
+  key: string;
+  city: CuratedCity;
+  place: CuratedPlace;
+};
+
+export type SearchPlacesResult = {
+  status: 'results' | 'similar' | 'empty';
+  hits: SearchPlaceHit[];
+  groups: Array<{ kind: ApiSearchGroup['kind']; label: string; hits: SearchPlaceHit[] }>;
+};
+
+const SEARCH_PLACEHOLDER_TONES = ['ochre', 'timber', 'stone', 'garden', 'concrete', 'brick', 'sand', 'red'] as const;
+
+function placeIdFromSearchKey(key: string, cityId: string) {
+  const prefix = `${cityId}:`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : key.includes(':') ? key.slice(key.indexOf(':') + 1) : key;
+}
+
+/** Dropdown row from the light search payload (no coordinates / sources / geometry). */
+function adaptLightSearchHit(hit: ApiSearchHit, index: number): SearchPlaceHit | null {
+  if (!hit?.key || !hit.city?.id || !hit.title?.trim()) return null;
+
+  const cityId = hit.city.id;
+  const placeId = placeIdFromSearchKey(hit.key, cityId);
+  const photo =
+    hit.photo && (hit.photo.src || hit.photo.thumb) ? adaptPhoto(hit.photo) : undefined;
+  const place: CuratedPlace = {
+    id: placeId,
+    title: hit.title.trim(),
+    type: 'Modern architecture',
+    category: 'architecture',
+    year: hit.year?.trim() || undefined,
+    area: hit.area?.trim() || undefined,
+    why: '',
+    coordinates: [Number.NaN, Number.NaN],
+    geometryKind: 'point',
+    placeholderTone: SEARCH_PLACEHOLDER_TONES[index % SEARCH_PLACEHOLDER_TONES.length],
+    photo,
+    photos: photo ? [photo] : [],
+    sources: []
+  };
+
+  const city: CuratedCity = {
+    id: cityId,
+    name: hit.city.name?.trim() || (cityId === WORLD_CITY_ID ? 'Between cities' : cityId),
+    country: hit.city.country?.trim() || cityCountry(cityId),
+    updated: '',
+    placeCount: 1,
+    art: cityArt(cityId),
+    center: [Number.NaN, Number.NaN],
+    places: [place]
+  };
+
+  return { key: hit.key, city, place };
+}
+
+/** Global place search across city guides + between-cities. */
+export async function fetchApiSearchPlaces(
+  query: string,
+  cityId: string,
+  signal?: AbortSignal
+): Promise<SearchPlacesResult> {
+  const q = query.trim();
+  if (!q) return { status: 'empty', hits: [], groups: [] };
+
+  const params = new URLSearchParams({ q, cityId });
+  const response = await fetch(`${API_BASE}/api/search/places?${params}`, {
+    headers: { Accept: 'application/json' },
+    signal
+  });
+  if (!response.ok) throw new Error(`/api/search/places responded with ${response.status}`);
+  const data = (await response.json()) as ApiSearchPlaces;
+
+  const byKey = new Map<string, SearchPlaceHit>();
+  let toneIndex = 0;
+  const groups = (data.groups ?? [])
+    .map((group) => ({
+      kind: group.kind,
+      label: group.label,
+      hits: (group.hits ?? [])
+        .map((hit) => {
+          const existing = byKey.get(hit.key);
+          if (existing) return existing;
+          const adapted = adaptLightSearchHit(hit, toneIndex);
+          if (!adapted) return null;
+          toneIndex += 1;
+          byKey.set(adapted.key, adapted);
+          return adapted;
+        })
+        .filter((hit): hit is SearchPlaceHit => Boolean(hit))
+    }))
+    .filter((group) => group.hits.length);
+
+  const hits = [...byKey.values()];
+  return {
+    status: data.status ?? (hits.length ? 'results' : 'empty'),
+    hits,
+    groups
+  };
+}
+
+type ApiArchitectSummary = {
+  id: string;
+  name: string;
+  projectCount: number;
+  cover?: ApiPhoto | null;
+};
+
+type ApiArchitectsList = {
+  status: 'results' | 'empty';
+  architects: ApiArchitectSummary[];
+};
+
+type ApiArchitectProject = {
+  key: string;
+  title: string;
+  year?: string | null;
+  photo?: ApiPhoto | null;
+  city: { id: string; name: string; country?: string };
+  locationLabel?: string | null;
+  coordinates?: [number, number] | null;
+};
+
+type ApiArchitectDetail = {
+  architect: { id: string; name: string; projectCount: number };
+  projects: ApiArchitectProject[];
+};
+
+export type ArchitectSummary = {
+  id: string;
+  name: string;
+  projectCount: number;
+  cover?: ReturnType<typeof adaptPhoto>;
+};
+
+export type ArchitectProjectHit = {
+  key: string;
+  city: CuratedCity;
+  place: CuratedPlace;
+  locationLabel?: string | null;
+};
+
+export type ArchitectDetailResult = {
+  architect: ArchitectSummary;
+  projects: ArchitectProjectHit[];
+};
+
+function adaptArchitectProject(project: ApiArchitectProject, index: number): ArchitectProjectHit | null {
+  if (!project?.key || !project.city?.id || !project.title?.trim()) return null;
+
+  const cityId = project.city.id;
+  const placeId = placeIdFromSearchKey(project.key, cityId);
+  const coords = project.coordinates;
+  const hasCoords =
+    Array.isArray(coords) &&
+    coords.length >= 2 &&
+    Number.isFinite(coords[0]) &&
+    Number.isFinite(coords[1]);
+  const photo =
+    project.photo && (project.photo.src || project.photo.thumb) ? adaptPhoto(project.photo) : undefined;
+  const locationLabel = project.locationLabel?.trim() || null;
+
+  const place: CuratedPlace = {
+    id: placeId,
+    title: project.title.trim(),
+    type: 'Modern architecture',
+    category: 'architecture',
+    year: project.year?.trim() || undefined,
+    area: locationLabel || undefined,
+    why: '',
+    coordinates: hasCoords ? [coords![0], coords![1]] : [Number.NaN, Number.NaN],
+    geometryKind: 'point',
+    placeholderTone: SEARCH_PLACEHOLDER_TONES[index % SEARCH_PLACEHOLDER_TONES.length],
+    photo,
+    photos: photo ? [photo] : [],
+    sources: []
+  };
+
+  const city: CuratedCity = {
+    id: cityId,
+    name: project.city.name?.trim() || (cityId === WORLD_CITY_ID ? 'Between cities' : cityId),
+    country: project.city.country?.trim() || cityCountry(cityId),
+    updated: '',
+    placeCount: 1,
+    art: cityArt(cityId),
+    center: hasCoords ? [coords![0], coords![1]] : [Number.NaN, Number.NaN],
+    places: [place]
+  };
+
+  return { key: project.key, city, place, locationLabel };
+}
+
+/** Architect / studio cards for the Architects mode list (`GET /api/architects`). */
+export async function fetchApiArchitects(query?: string, signal?: AbortSignal): Promise<ArchitectSummary[]> {
+  const params = new URLSearchParams();
+  const q = query?.trim();
+  if (q) params.set('q', q);
+  const qs = params.toString();
+  const path = qs ? `/api/architects?${qs}` : '/api/architects';
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { Accept: 'application/json' },
+    signal
+  });
+  if (!response.ok) throw new Error(`${path} responded with ${response.status}`);
+  const data = (await response.json()) as ApiArchitectsList;
+  return (data.architects ?? []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    projectCount: item.projectCount ?? 0,
+    cover: item.cover && (item.cover.src || item.cover.thumb) ? adaptPhoto(item.cover) : undefined
+  }));
+}
+
+/** Projects for one architect (`GET /api/architects/:id`). */
+export async function fetchApiArchitect(id: string, signal?: AbortSignal): Promise<ArchitectDetailResult> {
+  const path = `/api/architects/${encodeURIComponent(id)}`;
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { Accept: 'application/json' },
+    signal
+  });
+  if (response.status === 404) throw new Error(`Architect "${id}" was not found.`);
+  if (!response.ok) throw new Error(`${path} responded with ${response.status}`);
+  const data = (await response.json()) as ApiArchitectDetail;
+  const projects = (data.projects ?? [])
+    .map((project, index) => adaptArchitectProject(project, index))
+    .filter((hit): hit is ArchitectProjectHit => Boolean(hit));
+
+  return {
+    architect: {
+      id: data.architect.id,
+      name: data.architect.name,
+      projectCount: data.architect.projectCount ?? projects.length
+    },
+    projects
+  };
 }

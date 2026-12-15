@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { Map as MapboxMap } from 'mapbox-gl';
 import Map, { AttributionControl, NavigationControl, Popup } from 'react-map-gl/mapbox';
-import type { CuratedCity, CuratedPlace } from '../places';
+import {
+  EUROPE_OVERVIEW,
+  placeShowsMapGeometry,
+  type CitySummary,
+  type CuratedCity,
+  type CuratedPlace
+} from '../places';
 import {
   CITY_ZOOM,
   COMPACT_MARKER_MODE,
@@ -13,7 +19,9 @@ import {
   PLACE_3D_PITCH,
   PLACE_ZOOM,
   BUILDINGS_3D_MIN_ZOOM,
+  CITY_ENTER_FROM_WORLD_ZOOM,
   POI_LABELS_MIN_ZOOM,
+  WORLD_ENTER_ZOOM,
   type CategoryFilter,
   type MapViewportBounds,
   type SheetLevel
@@ -24,10 +32,18 @@ import {
   getBufferedMapBounds,
   getMapPadding,
   getPlace3dZoom,
+  getVisibleMapBounds,
   startPlaceCameraOrbit
 } from './mapCamera';
-import { ensureCustomRoadLabels, SURVEY_MAP_DESIGN } from './mapDesigns';
-import { Buildings3DControl, HoverPreview, MapPlaceMarker, OrbitControl } from './MapMarkers';
+import {
+  ensureCustomPlaceLabels,
+  ensureCustomRoadLabels,
+  SURVEY_MAP_DESIGN,
+  syncRoadLabelVisibility,
+  syncWorldPlaceLabelVisibility
+} from './mapDesigns';
+import { Buildings3DControl, HoverPreview, MapCityMarker, MapPlaceMarker, OrbitControl } from './MapMarkers';
+import { PlaceGeometryLayers, type GeometryHoverBridge } from './PlaceGeometryLayers';
 
 const currentBasemap = SURVEY_MAP_DESIGN.basemap;
 
@@ -37,22 +53,35 @@ function markerBoxesOverlap(a: MarkerCollisionBox, b: MarkerCollisionBox) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-function syncPoiVisibility(map: MapboxMap) {
+/**
+ * Between cities: sparse custom labels (countries → capitals → cities).
+ * Standard place labels stay off — they dump states/towns/neighbourhoods.
+ * City guides: quiet basemap; street POIs only at close zoom.
+ */
+function syncBasemapLabels(map: MapboxMap, worldMode: boolean) {
   try {
-    const visible = map.getZoom() >= POI_LABELS_MIN_ZOOM;
-    if (map.getConfigProperty('basemap', 'showPointOfInterestLabels') !== visible) {
-      map.setConfigProperty('basemap', 'showPointOfInterestLabels', visible);
+    if (map.getConfigProperty('basemap', 'showPlaceLabels') !== false) {
+      map.setConfigProperty('basemap', 'showPlaceLabels', false);
+    }
+    const showPois = !worldMode && map.getZoom() >= POI_LABELS_MIN_ZOOM;
+    if (map.getConfigProperty('basemap', 'showPointOfInterestLabels') !== showPois) {
+      map.setConfigProperty('basemap', 'showPointOfInterestLabels', showPois);
     }
   } catch {
-    // Classic styles have no POI-label config.
+    // Classic styles have no Standard basemap config.
   }
+  syncWorldPlaceLabelVisibility(map, worldMode);
+  syncRoadLabelVisibility(map, !worldMode);
 }
 
 export function MapCanvas({
   activeCity,
+  isWorldMode,
   selectedPlace,
   selectedPlaceId,
   renderedMapPlaces,
+  guideCities,
+  showCityPins,
   activeCategory,
   photoPlaceIds,
   previewPlace,
@@ -71,16 +100,22 @@ export function MapCanvas({
   onMapError,
   onViewportBounds,
   onSelectPlace,
+  onSelectCity,
   onPreviewHover,
   onToggleBuildings3d,
   onMapClick,
   onDragStart,
+  onUserMoveStart,
+  onZoomSettled,
   changeSheetLevel
 }: {
   activeCity: CuratedCity;
+  isWorldMode: boolean;
   selectedPlace: CuratedPlace | null;
   selectedPlaceId: string | null;
   renderedMapPlaces: CuratedPlace[];
+  guideCities: CitySummary[];
+  showCityPins: boolean;
   activeCategory: CategoryFilter;
   photoPlaceIds: ReadonlySet<string>;
   previewPlace: CuratedPlace | null;
@@ -99,10 +134,13 @@ export function MapCanvas({
   onMapError: (message: string | null) => void;
   onViewportBounds: (bounds: MapViewportBounds | null) => void;
   onSelectPlace: (place: CuratedPlace) => void;
+  onSelectCity: (cityId: string) => void;
   onPreviewHover: (placeId: string, hovered: boolean) => void;
   onToggleBuildings3d: () => void;
   onMapClick: () => void;
   onDragStart: () => void;
+  onUserMoveStart: () => void;
+  onZoomSettled?: (zoom: number, userInitiated: boolean) => void;
   changeSheetLevel: (level: SheetLevel) => void;
 }) {
   const loggedZoomRef = useRef<string | null>(null);
@@ -110,8 +148,54 @@ export function MapCanvas({
   const orbitingRef = useRef(false);
   // Last settled zoom — used to detect crossing into the 3D buildings band.
   const lastZoomRef = useRef<number | null>(null);
+  const previewPlaceIdRef = useRef(previewPlaceId);
+  previewPlaceIdRef.current = previewPlaceId;
+  const geometryHoverBridgeRef = useRef<GeometryHoverBridge>({
+    popupActive: false,
+    cancelPendingClear: () => undefined,
+    clearHover: () => undefined
+  });
   const [mapLoaded, setMapLoaded] = useState(false);
   const [isOrbiting, setIsOrbiting] = useState(false);
+  const handleGeometryHover = useCallback(
+    (placeId: string, hovered: boolean) => {
+      if (!placeId) {
+        if (geometryHoverBridgeRef.current.popupActive) return;
+        const current = previewPlaceIdRef.current;
+        if (current) onPreviewHover(current, false);
+        return;
+      }
+      onPreviewHover(placeId, hovered);
+    },
+    [onPreviewHover]
+  );
+  const readViewportBounds = useCallback(
+    (map: MapboxMap): MapViewportBounds | null => {
+      // World / area filter: the strip above the sheet, not camera padding (avoids sheet-driven jumps).
+      if (isWorldMode) return getVisibleMapBounds(map);
+      return getBufferedMapBounds(map);
+    },
+    [isWorldMode]
+  );
+
+  useEffect(() => {
+    const container = mapRef.current?.getContainer();
+    if (!mapLoaded || !container) return;
+    const onControlClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('.mapboxgl-ctrl-zoom-in, .mapboxgl-ctrl-zoom-out')) {
+        onUserMoveStart();
+      }
+    };
+    container.addEventListener('click', onControlClick, true);
+    return () => container.removeEventListener('click', onControlClick, true);
+  }, [mapLoaded, mapRef, onUserMoveStart]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapLoaded || !map) return;
+    syncBasemapLabels(map, isWorldMode);
+  }, [isWorldMode, mapLoaded, mapRef]);
 
   const stopOrbit = useCallback(() => {
     orbitCancelRef.current?.();
@@ -120,8 +204,8 @@ export function MapCanvas({
     orbitingRef.current = false;
     setIsOrbiting(false);
     const map = mapRef.current;
-    if (map) onViewportBounds(getBufferedMapBounds(map));
-  }, [mapRef, onViewportBounds]);
+    if (map) onViewportBounds(readViewportBounds(map));
+  }, [mapRef, onViewportBounds, readViewportBounds]);
 
   const startOrbit = useCallback(() => {
     const map = mapRef.current;
@@ -134,9 +218,9 @@ export function MapCanvas({
       orbitCancelRef.current = null;
       orbitingRef.current = false;
       setIsOrbiting(false);
-      onViewportBounds(getBufferedMapBounds(map));
+      onViewportBounds(readViewportBounds(map));
     });
-  }, [buildings3d, mapRef, onViewportBounds, selectedPlaceId]);
+  }, [buildings3d, mapRef, onViewportBounds, readViewportBounds, selectedPlaceId]);
 
   useEffect(() => {
     stopOrbit();
@@ -145,7 +229,10 @@ export function MapCanvas({
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const startWhenSettled = () => {
-      if (!orbitingRef.current) startOrbit();
+      if (orbitingRef.current) return;
+      // Large walk geometries often stay flat/north-up — don't spin bearing in the 2D plane.
+      if (map.getPitch() < 20 || map.getZoom() < BUILDINGS_3D_MIN_ZOOM) return;
+      startOrbit();
     };
     if (map.isMoving()) map.once('moveend', startWhenSettled);
     else startWhenSettled();
@@ -154,11 +241,18 @@ export function MapCanvas({
       stopOrbit();
     };
   }, [buildings3d, mapLoaded, mapRef, selectedPlaceId, startOrbit, stopOrbit]);
-  // A list hover lifts a dot into a photo pin; a map hover keeps the dot so the target doesn't move under the cursor.
+  // List hover can promote a dot to a photo pin; map hover keeps the marker and floats the card above it.
   const isDotPlace = (placeId: string) =>
     placeId !== selectedPlaceId &&
     !photoPlaceIds.has(placeId) &&
     !(highlightedPlaceId === placeId && previewPlaceId !== placeId);
+  // Between cities overview hides walk shapes; Architects passes activeCategory "all" so bureau/city shapes stay.
+  const suppressWalkGeometry = isWorldMode && activeCategory !== 'all';
+  const geometryPlaces = useMemo(
+    () =>
+      renderedMapPlaces.filter((place) => placeShowsMapGeometry(place, activeCategory, suppressWalkGeometry)),
+    [activeCategory, renderedMapPlaces, suppressWalkGeometry]
+  );
   const collisionSafeFilteredIds = useMemo(() => {
     const map = mapRef.current;
     if (!map || activeCategory === 'all') return null;
@@ -216,14 +310,22 @@ export function MapCanvas({
           mapboxAccessToken={MAPBOX_TOKEN}
           mapStyle={MAPBOX_STYLE}
           initialViewState={{
-            longitude: selectedPlace?.coordinates[0] ?? activeCity.center[0],
-            latitude: selectedPlace?.coordinates[1] ?? activeCity.center[1],
-            zoom: selectedPlace && buildings3d ? getPlace3dZoom() : selectedPlace ? PLACE_ZOOM : CITY_ZOOM,
+            longitude: selectedPlace?.coordinates[0] ?? (isWorldMode ? EUROPE_OVERVIEW.center[0] : activeCity.center[0]),
+            latitude: selectedPlace?.coordinates[1] ?? (isWorldMode ? EUROPE_OVERVIEW.center[1] : activeCity.center[1]),
+            zoom:
+              selectedPlace && buildings3d
+                ? getPlace3dZoom()
+                : selectedPlace
+                  ? PLACE_ZOOM
+                  : isWorldMode
+                    ? EUROPE_OVERVIEW.zoom
+                    : CITY_ZOOM,
             pitch: selectedPlace && buildings3d ? PLACE_3D_PITCH : 0,
             bearing: selectedPlace && buildings3d ? PLACE_3D_BEARING : 0,
             padding: getMapPadding()
           }}
-          minZoom={9}
+          // Allow zooming out to a global view from any guide, search, or Architects session.
+          minZoom={2}
           maxZoom={19}
           maxPitch={MAP_MAX_PITCH}
           dragRotate
@@ -251,15 +353,16 @@ export function MapCanvas({
             lastZoomRef.current = zoom;
             updateZoomModes(zoom);
             applied3dObjects.set(event.target, buildings3dRef.current);
-            syncPoiVisibility(event.target);
             ensureCustomRoadLabels(event.target);
-            onViewportBounds(getBufferedMapBounds(event.target));
+            ensureCustomPlaceLabels(event.target);
+            syncBasemapLabels(event.target, isWorldMode);
+            onViewportBounds(readViewportBounds(event.target));
             onMapReady();
             onMapError(null);
           }}
           onMoveEnd={(event) => {
             if (orbitingRef.current) return;
-            onViewportBounds(getBufferedMapBounds(event.target));
+            onViewportBounds(readViewportBounds(event.target));
           }}
           onClick={() => {
             stopOrbit();
@@ -272,13 +375,20 @@ export function MapCanvas({
             if ('originalEvent' in event && event.originalEvent) {
               stopOrbit();
               isUserZoomingRef.current = true;
+              onUserMoveStart();
             }
           }}
           onRotateStart={(event) => {
-            if ('originalEvent' in event && event.originalEvent) stopOrbit();
+            if ('originalEvent' in event && event.originalEvent) {
+              stopOrbit();
+              onUserMoveStart();
+            }
           }}
           onPitchStart={(event) => {
-            if ('originalEvent' in event && event.originalEvent) stopOrbit();
+            if ('originalEvent' in event && event.originalEvent) {
+              stopOrbit();
+              onUserMoveStart();
+            }
           }}
           // onZoom={(event) => {
           //   updateZoomModes(event.viewState.zoom);
@@ -288,7 +398,7 @@ export function MapCanvas({
           //   console.log('zoom', zoom);
           // }}
           onZoomEnd={(event) => {
-            syncPoiVisibility(event.target);
+            syncBasemapLabels(event.target, isWorldMode);
             const zoom = event.viewState.zoom;
             const previousZoom = lastZoomRef.current;
             lastZoomRef.current = zoom;
@@ -299,8 +409,22 @@ export function MapCanvas({
               previousZoom !== null && previousZoom >= BUILDINGS_3D_MIN_ZOOM && zoom < BUILDINGS_3D_MIN_ZOOM;
             const wasUserZoom = isUserZoomingRef.current;
             isUserZoomingRef.current = false;
+            // +/- has no originalEvent; treat mode-threshold crossings as user intent.
+            const crossedBelowWorldEnter =
+              previousZoom !== null && previousZoom >= WORLD_ENTER_ZOOM && zoom < WORLD_ENTER_ZOOM;
+            const crossedAboveCityEnter =
+              previousZoom !== null &&
+              previousZoom < CITY_ENTER_FROM_WORLD_ZOOM &&
+              zoom >= CITY_ENTER_FROM_WORLD_ZOOM;
+            const userInitiated =
+              wasUserZoom ||
+              crossedInto3d ||
+              crossedOutOf3d ||
+              crossedBelowWorldEnter ||
+              crossedAboveCityEnter;
+            onZoomSettled?.(zoom, userInitiated);
             // Crossing the 3D band via +/- has no originalEvent on zoomstart; still treat it as user intent.
-            if (!wasUserZoom && !crossedInto3d && !crossedOutOf3d) return;
+            if (!userInitiated) return;
             const map = mapRef.current;
             if (!map) return;
             if (buildings3dRef.current && zoom >= BUILDINGS_3D_MIN_ZOOM) {
@@ -325,6 +449,7 @@ export function MapCanvas({
           onDragStart={() => {
             stopOrbit();
             onDragStart();
+            onUserMoveStart();
             if (isMobileSheet && sheetLevel === 'half' && !selectedPlaceId) changeSheetLevel('peek');
           }}
           onError={(event) => {
@@ -349,6 +474,20 @@ export function MapCanvas({
             />
           ) : null}
           <AttributionControl position="bottom-right" />
+          {showCityPins
+            ? guideCities.map((city) => (
+                <MapCityMarker key={city.id} city={city} onSelect={onSelectCity} />
+              ))
+            : null}
+          <PlaceGeometryLayers
+            mapRef={mapRef}
+            places={geometryPlaces}
+            selectedPlaceId={selectedPlaceId}
+            highlightedPlaceId={highlightedPlaceId || previewPlaceId}
+            hoverBridgeRef={geometryHoverBridgeRef}
+            onSelectPlace={onSelectPlace}
+            onHoverPlace={handleGeometryHover}
+          />
           {renderedMapPlaces.map((place) => {
             const selected = selectedPlaceId === place.id;
             // During the 360 orbit only the selected square stays on the map.
@@ -356,6 +495,10 @@ export function MapCanvas({
             const highlighted = highlightedPlaceId === place.id || previewPlaceId === place.id;
             const filtered = activeCategory !== 'all' && place.category !== activeCategory && !selected;
             if (filtered && collisionSafeFilteredIds && !collisionSafeFilteredIds.has(place.id)) return null;
+            const geometryBacked = placeShowsMapGeometry(place, activeCategory, suppressWalkGeometry);
+            const dot = isDotPlace(place.id);
+            // Photo pins: hover card replaces the small photo; stem + white square stay.
+            const hoverCard = previewPlaceId === place.id && !dot && !geometryBacked;
             return (
               <MapPlaceMarker
                 key={place.id}
@@ -363,7 +506,9 @@ export function MapCanvas({
                 selected={selected}
                 highlighted={highlighted}
                 filtered={filtered}
-                dot={isDotPlace(place.id)}
+                dot={dot}
+                hoverCard={hoverCard}
+                geometryBacked={geometryBacked}
                 onSelect={onSelectPlace}
                 onHoverChange={onPreviewHover}
               />
@@ -380,8 +525,28 @@ export function MapCanvas({
               closeOnClick={false}
               focusAfterOpen={false}
               maxWidth="320px"
-              offset={isDotPlace(previewPlace.id) ? 26 : isCompactPins ? 72 : 90}>
-              <HoverPreview place={previewPlace} />
+              offset={
+                placeShowsMapGeometry(previewPlace, activeCategory, suppressWalkGeometry)
+                  ? 16
+                  : isDotPlace(previewPlace.id)
+                    ? 26
+                    : // Stem sits ~18px above the white square — card lands where the small photo was.
+                      19
+              }>
+              <div
+                className="v2-hover-popup-hit"
+                onMouseEnter={() => {
+                  geometryHoverBridgeRef.current.popupActive = true;
+                  geometryHoverBridgeRef.current.cancelPendingClear();
+                  onPreviewHover(previewPlace.id, true);
+                }}
+                onMouseLeave={() => {
+                  geometryHoverBridgeRef.current.popupActive = false;
+                  geometryHoverBridgeRef.current.clearHover();
+                  onPreviewHover(previewPlace.id, false);
+                }}>
+                <HoverPreview place={previewPlace} onSelect={onSelectPlace} />
+              </div>
             </Popup>
           ) : null}
         </Map>

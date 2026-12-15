@@ -3,8 +3,20 @@ import surveyMapLutDataUrl from './assets/survey-map-lut.png?inline';
 import { MAPBOX_STYLE } from './config';
 
 const surveyMapLut = surveyMapLutDataUrl.replace(/^data:image\/png;base64,/, '');
-const ROAD_LABEL_SOURCE_ID = 'archi2go-streets';
+const STREETS_SOURCE_ID = 'archi2go-streets';
 const ROAD_LABEL_LAYER_ID = 'archi2go-road-labels';
+const COUNTRY_LABEL_LAYER_ID = 'archi2go-country-labels';
+const CAPITAL_LABEL_LAYER_ID = 'archi2go-capital-labels';
+const CITY_LABEL_LAYER_ID = 'archi2go-city-labels';
+
+const PLACE_LABEL_LAYERS = [COUNTRY_LABEL_LAYER_ID, CAPITAL_LABEL_LAYER_ID, CITY_LABEL_LAYER_ID] as const;
+
+const placeLabelPaint = {
+  'text-color': 'rgba(241, 239, 233, 0.55)',
+  'text-halo-color': 'rgba(18, 18, 18, 0.88)',
+  'text-halo-width': 1,
+  'text-halo-blur': 0.6
+} as const;
 
 const standardChrome = {
   font: 'DIN Pro',
@@ -48,25 +60,27 @@ export const SURVEY_MAP_DESIGN = {
     colorMotorways: '#444444',
     colorHdRoads: '#444444',
     colorBuildings: 'rgb(109, 109, 109)',
-    colorPlaceLabels: 'rgba(255, 255, 255, 0.58)',
+    colorPlaceLabels: 'rgba(241, 239, 233, 0.52)',
     colorRoadLabels: 'rgba(255, 255, 255, 0.43)',
     colorPointOfInterestLabels: 'rgba(255, 255, 255, 0.7)'
   }
 } as const;
 
-export function ensureCustomRoadLabels(map: MapboxMap) {
-  if (!map.getSource(ROAD_LABEL_SOURCE_ID)) {
-    map.addSource(ROAD_LABEL_SOURCE_ID, {
-      type: 'vector',
-      url: 'mapbox://mapbox.mapbox-streets-v8'
-    });
-  }
+function ensureStreetsSource(map: MapboxMap) {
+  if (map.getSource(STREETS_SOURCE_ID)) return;
+  map.addSource(STREETS_SOURCE_ID, {
+    type: 'vector',
+    url: 'mapbox://mapbox.mapbox-streets-v8'
+  });
+}
 
+export function ensureCustomRoadLabels(map: MapboxMap) {
+  ensureStreetsSource(map);
   if (map.getLayer(ROAD_LABEL_LAYER_ID)) return;
   map.addLayer({
     id: ROAD_LABEL_LAYER_ID,
     type: 'symbol',
-    source: ROAD_LABEL_SOURCE_ID,
+    source: STREETS_SOURCE_ID,
     'source-layer': 'road',
     slot: 'top',
     minzoom: 11.5,
@@ -106,4 +120,128 @@ export function ensureCustomRoadLabels(map: MapboxMap) {
       'text-halo-blur': 0.6
     }
   });
+}
+
+/**
+ * Sparse Between cities labels: countries + capitals at overview, major cities only when closer.
+ * States, towns, neighbourhoods stay out to avoid the Standard place-label clutter.
+ */
+export function ensureCustomPlaceLabels(map: MapboxMap) {
+  ensureStreetsSource(map);
+
+  if (!map.getLayer(COUNTRY_LABEL_LAYER_ID)) {
+    map.addLayer({
+      id: COUNTRY_LABEL_LAYER_ID,
+      type: 'symbol',
+      source: STREETS_SOURCE_ID,
+      'source-layer': 'place_label',
+      slot: 'top',
+      minzoom: 1,
+      maxzoom: 7.5,
+      filter: [
+        'all',
+        ['==', ['get', 'class'], 'country'],
+        ['match', ['get', 'worldview'], ['all', 'US'], true, false],
+        ['<=', ['get', 'filterrank'], 2]
+      ],
+      layout: {
+        'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
+        'text-font': ['DIN Pro Medium', 'Arial Unicode MS Regular'],
+        'text-transform': 'uppercase',
+        'text-letter-spacing': 0.08,
+        'text-max-width': 8,
+        'text-padding': 36,
+        'text-allow-overlap': false,
+        'text-size': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          1,
+          ['step', ['get', 'symbolrank'], 11, 3, 10, 5, 9],
+          5,
+          ['step', ['get', 'symbolrank'], 15, 3, 13, 5, 11]
+        ]
+      },
+      paint: {
+        ...placeLabelPaint,
+        'text-opacity': ['interpolate', ['linear'], ['zoom'], 6.2, 1, 7.5, 0]
+      }
+    });
+  }
+
+  if (!map.getLayer(CAPITAL_LABEL_LAYER_ID)) {
+    map.addLayer({
+      id: CAPITAL_LABEL_LAYER_ID,
+      type: 'symbol',
+      source: STREETS_SOURCE_ID,
+      'source-layer': 'place_label',
+      slot: 'top',
+      minzoom: 3.2,
+      filter: [
+        'all',
+        ['==', ['get', 'class'], 'settlement'],
+        ['==', ['get', 'capital'], 2],
+        ['match', ['get', 'worldview'], ['all', 'US'], true, false]
+      ],
+      layout: {
+        'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
+        'text-font': ['DIN Pro Medium', 'Arial Unicode MS Regular'],
+        'text-offset': [0, 0.2],
+        'text-anchor': 'top',
+        'text-padding': 28,
+        'text-allow-overlap': false,
+        'text-size': ['interpolate', ['linear'], ['zoom'], 3.2, 10, 6, 12, 10, 13]
+      },
+      paint: placeLabelPaint
+    });
+  }
+
+  if (!map.getLayer(CITY_LABEL_LAYER_ID)) {
+    map.addLayer({
+      id: CITY_LABEL_LAYER_ID,
+      type: 'symbol',
+      source: STREETS_SOURCE_ID,
+      'source-layer': 'place_label',
+      slot: 'top',
+      // Closer than overview: major cities only, still sparse.
+      minzoom: 6.5,
+      filter: [
+        'all',
+        ['==', ['get', 'class'], 'settlement'],
+        ['==', ['get', 'type'], 'city'],
+        ['!=', ['get', 'capital'], 2],
+        ['<=', ['get', 'filterrank'], 1],
+        ['match', ['get', 'worldview'], ['all', 'US'], true, false]
+      ],
+      layout: {
+        'text-field': ['coalesce', ['get', 'name_en'], ['get', 'name']],
+        'text-font': ['DIN Pro Regular', 'Arial Unicode MS Regular'],
+        'text-padding': 24,
+        'text-allow-overlap': false,
+        'text-size': ['interpolate', ['linear'], ['zoom'], 6.5, 10, 9, 12, 12, 13]
+      },
+      paint: {
+        ...placeLabelPaint,
+        'text-color': 'rgba(241, 239, 233, 0.48)'
+      }
+    });
+  }
+}
+
+/** City mode keeps quiet street names; Between cities hides them to leave room for place labels. */
+export function syncRoadLabelVisibility(map: MapboxMap, visible: boolean) {
+  if (!map.getLayer(ROAD_LABEL_LAYER_ID)) return;
+  const next = visible ? 'visible' : 'none';
+  if (map.getLayoutProperty(ROAD_LABEL_LAYER_ID, 'visibility') === next) return;
+  map.setLayoutProperty(ROAD_LABEL_LAYER_ID, 'visibility', next);
+}
+
+/** Custom country / capital / city labels only in Between cities. */
+export function syncWorldPlaceLabelVisibility(map: MapboxMap, worldMode: boolean) {
+  const next = worldMode ? 'visible' : 'none';
+  for (const id of PLACE_LABEL_LAYERS) {
+    if (!map.getLayer(id)) continue;
+    if (map.getLayoutProperty(id, 'visibility') === next) continue;
+    map.setLayoutProperty(id, 'visibility', next);
+  }
 }

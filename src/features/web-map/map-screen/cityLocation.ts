@@ -21,14 +21,15 @@ function distanceInKm(
 
 export function nearestCityId(
   cities: readonly CitySummary[],
-  coordinates: readonly [longitude: number, latitude: number]
+  coordinates: readonly [longitude: number, latitude: number],
+  maxDistanceKm = CITY_MATCH_RADIUS_KM
 ) {
   let nearest: { id: string; distance: number } | null = null;
   for (const city of cities) {
     const distance = distanceInKm(coordinates, city.center);
     if (!nearest || distance < nearest.distance) nearest = { id: city.id, distance };
   }
-  return nearest && nearest.distance <= CITY_MATCH_RADIUS_KM ? nearest.id : null;
+  return nearest && nearest.distance <= maxDistanceKm ? nearest.id : null;
 }
 
 /** Resolves to the fallback on denied, unavailable or imprecise geolocation. */

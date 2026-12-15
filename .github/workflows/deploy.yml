@@ -30,7 +30,7 @@ jobs:
     env:
       WEB_PORT: '8081'
       IMAGE_TAG: 'achetut-web:${{ github.sha }}'
-      VITE_ARCHI2GO_BACK_URL: 'https://archi2api.time2map.com'
+      VITE_ARCHI2GO_BACK_URL: 'https://api.archi2go.com'
       VITE_MAPBOX_STYLE: 'mapbox://styles/mapbox/standard'
       VITE_MAPBOX_ACCESS_TOKEN: ${{ secrets.VITE_MAPBOX_ACCESS_TOKEN }}
     steps:
@@ -69,9 +69,9 @@ jobs:
       # API-адрес зашит в бандл на сборке: проверяем, что выкатился именно он, а не дефолт из кода.
       - name: Проверить адрес API в бандле
         run: |
-          api=$(docker compose exec -T web-app grep -rhoE 'https://archi2api\.time2map\.com' /usr/share/nginx/html/assets | head -1 || true)
+          api=$(docker compose exec -T web-app grep -rhoE 'https://api\.archi2go\.com' /usr/share/nginx/html/assets | head -1 || true)
           if [ -z "$api" ]; then
-            echo "::error::В собранном бандле нет https://archi2api.time2map.com"
+            echo "::error::В собранном бандле нет https://api.archi2go.com"
             exit 1
           fi
           echo "API в бандле: ${api}"

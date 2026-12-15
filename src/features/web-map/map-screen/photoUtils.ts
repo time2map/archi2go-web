@@ -33,7 +33,11 @@ export function listPhotoUrl(photo: PlacePhoto) {
 }
 
 export function googleMapsUrl(place: CuratedPlace) {
-  return `https://www.google.com/maps/search/?api=1&query=${place.coordinates[1]},${place.coordinates[0]}`;
+  const [lng, lat] = place.coordinates;
+  if (Number.isFinite(lng) && Number.isFinite(lat)) {
+    return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place.title)}`;
 }
 
 export function commonsSearchUrl(place: CuratedPlace, city: CuratedCity) {

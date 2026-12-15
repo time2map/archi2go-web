@@ -63,7 +63,7 @@ src/
 
 ## Deployment
 
-Production: <https://archi2go.time2map.com>, API: <https://archi2api.time2map.com>.
+Production: <https://archi2go.time2map.com>, API: <https://api.archi2go.com>.
 
 `.github/workflows/deploy.yml` builds the image and runs `docker compose up -d` on a self-hosted
 GitHub runner installed on the server itself (labels `self-hosted,archi2go-web`), so no registry is
@@ -119,6 +119,6 @@ Verification after a deploy:
 
 ```bash
 curl -fsS -o /dev/null -w '%{http_code}\n' https://archi2go.time2map.com/
-curl -fsS https://archi2api.time2map.com/api/cities | head -c 120
+curl -fsS https://api.archi2go.com/api/cities | head -c 120
 docker logs achetut-web --tail 20    # on the server
 ```

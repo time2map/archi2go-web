@@ -7,7 +7,17 @@ export const CONTACT_FORM_ENDPOINT = env.contactFormEndpoint;
 export const CONTACT_EMAIL = 'contact@time2map.com';
 
 export const CITY_ZOOM = 12.35;
+/** User zoom below this leaves a city guide for Between cities (camera stays put). */
+export const WORLD_ENTER_ZOOM = 8;
+/** User zoom at/above this while Between cities can auto-enter the nearest city guide. */
+export const CITY_ENTER_FROM_WORLD_ZOOM = 10.5;
+/** How close the camera center must be to a city center (km) to auto-enter its guide. */
+export const CITY_ENTER_FROM_WORLD_RADIUS_KM = 40;
+/** In Between cities below this zoom, city photo pins sit alongside intercity place markers. */
+export const WORLD_CITY_PINS_ZOOM = 8;
 export const PLACE_ZOOM = 13.9;
+/** Below this zoom, focusing a place jumps instead of flying (avoids long tile-loading arcs). */
+export const PLACE_CAMERA_ANIMATE_MIN_ZOOM = 10;
 export const PLACE_3D_ZOOM = 16.4;
 export const PLACE_3D_ZOOM_MOBILE = 15.4;
 export const PLACE_3D_PITCH = 62;
@@ -28,6 +38,8 @@ export const PHOTO_PIN_SIZE = 66;
 export const PHOTO_PIN_ALWAYS_ZOOM = 15;
 export const PHOTO_PIN_GAP = 6;
 export const HOVER_PREVIEW_QUERY = '(hover: hover) and (pointer: fine) and (min-width: 820px)';
+/** Settle time before a map hover card opens — avoids flashing while the cursor sweeps pins. */
+export const HOVER_PREVIEW_OPEN_MS = 160;
 export const BUILDINGS_3D_MIN_ZOOM = 15.2;
 // Mapbox Standard POI labels stay off at city overview so curated pins stay primary.
 export const POI_LABELS_MIN_ZOOM = 16;
@@ -43,6 +55,8 @@ export type CategoryFilter = 'all' | PlaceCategory;
 export type MapViewportBounds = { west: number; south: number; east: number; north: number };
 export type SheetLevel = 'peek' | 'half' | 'full';
 export type SheetHeights = Record<SheetLevel, number>;
+/** Explore-mode id for the Architects guide in the city / mode switcher. */
+export const ARCHITECTS_MODE_ID = 'architects';
 export type IconName =
   | 'arrow-left'
   | 'arrow-up-right'
@@ -52,20 +66,32 @@ export type IconName =
   | 'chevron-right'
   | 'close'
   | 'external'
+  | 'info'
   | 'location'
   | 'menu'
   | 'message'
-  | 'search';
+  | 'search'
+  | 'studio';
 
 export const SHEET_LEVELS: SheetLevel[] = ['peek', 'half', 'full'];
 
-export const FILTERS: { value: CategoryFilter; label: string }[] = [
-  { value: 'architecture', label: 'Architecture' },
-  { value: 'city-core', label: 'City core' },
-  { value: 'housing', label: 'Housing' },
-  { value: 'parks', label: 'Parks' },
-  { value: 'unusual', label: 'Unusual' },
-  { value: 'all', label: 'All' }
+export const FILTERS: { value: CategoryFilter; label: string; description: string }[] = [
+  { value: 'all', label: 'All', description: 'All available places.' },
+  {
+    value: 'architecture',
+    label: 'Modern architecture',
+    description: 'Modernist and contemporary buildings.'
+  },
+  {
+    value: 'tourism',
+    label: 'Tourism',
+    description: 'Notable places worth visiting, including historic landmarks.'
+  },
+  {
+    value: 'walk',
+    label: 'Walk',
+    description: 'Places and areas worth exploring on foot, including streets, parks and neighbourhoods.'
+  }
 ];
 
 export function readPreviewLoading() {

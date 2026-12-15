@@ -22,12 +22,15 @@ function prefersReducedMotion() {
 export function PlaceCard({
   place,
   highlighted,
+  byline: bylineOverride,
   onSelect,
   onMouseEnter,
   onMouseLeave
 }: {
   place: CuratedPlace;
   highlighted: boolean;
+  /** When set, replaces the default architect/year byline (e.g. city + year in bureau lists). */
+  byline?: string | null;
   onSelect: (place: CuratedPlace) => void;
   onMouseEnter: () => void;
   onMouseLeave: () => void;
@@ -35,13 +38,14 @@ export function PlaceCard({
   const photos = cardPhotos(place);
   const count = photos.length;
   const hasGallery = count > 1;
-  const byline = placeByline(place);
+  const byline = bylineOverride === undefined ? placeByline(place) : bylineOverride;
   const trackRef = useRef<HTMLDivElement | null>(null);
   // The frame the carousel is heading to. State lags behind a smooth scroll, so rapid clicks read this instead.
   const targetRef = useRef(0);
   const settleAtRef = useRef(0);
   const strayUntilRef = useRef(0);
   const [index, setIndex] = useState(0);
+  const [failedPhotos, setFailedPhotos] = useState<Record<number, boolean>>({});
   // Slides past this count are not rendered yet, so a card only downloads the photos someone looks at.
   const [reach, setReach] = useState(1);
 
@@ -118,6 +122,12 @@ export function PlaceCard({
     );
   };
 
+  const photoFallback = (
+    <span className="v2-place-photo-fallback" aria-hidden="true">
+      <b>{place.title.charAt(0)}</b>
+    </span>
+  );
+
   return (
     <article
       id={`v2-place-${place.id}`}
@@ -142,16 +152,21 @@ export function PlaceCard({
                 key={photo.page || photoIndex}
                 className="v2-place-slide"
                 aria-hidden={hasGallery && photoIndex !== index}>
-                {photoIndex < reach ? (
+                {photoIndex < reach && !failedPhotos[photoIndex] ? (
                   <V2Image
                     src={listPhotoUrl(photo)}
                     draggable={false}
+                    onFail={() => setFailedPhotos((current) => ({ ...current, [photoIndex]: true }))}
                   />
+                ) : photoIndex < reach ? (
+                  photoFallback
                 ) : null}
               </div>
             ))}
           </div>
-        ) : null}
+        ) : (
+          photoFallback
+        )}
 
         {hasGallery ? (
           <>

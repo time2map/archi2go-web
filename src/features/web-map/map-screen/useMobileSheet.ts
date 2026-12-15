@@ -12,7 +12,7 @@ import {
 import { MOBILE_QUERY_WIDTH, SHEET_LEVELS, type SheetHeights, type SheetLevel } from './config';
 import { getSheetHeights, setMobileSheetPadding, sheetMapPadding } from './mapCamera';
 
-const SHEET_GRIP_SELECTOR = '.v2-sheet-handle, .v2-sidebar-header, .v2-detail-bar';
+const SHEET_GRIP_SELECTOR = '.v2-sheet-handle, .v2-sidebar-header, .v2-detail-bar, .v2-detail-sequence';
 const SHEET_SCROLL_SELECTOR = '.v2-results, .v2-detail';
 const SHEET_IGNORE_SELECTOR = '.v2-city-menu, input, textarea, select';
 const SHEET_FLICK_VELOCITY = 0.45;
@@ -64,7 +64,6 @@ export type MobileSheetApi = {
   onSheetMouseDown: (event: ReactPointerEvent<HTMLElement>) => void;
   onAsideClickCapture: (event: React.MouseEvent<HTMLElement>) => void;
   sheetHandleLabel: string;
-  focusSearchOnFullRef: MutableRefObject<boolean>;
 };
 
 export function useMobileSheet(): MobileSheetApi {
@@ -84,8 +83,6 @@ export function useMobileSheet(): MobileSheetApi {
   const sheetGestureRef = useRef<SheetGesture | null>(null);
   const sheetFrameRef = useRef(0);
   const suppressSheetClickRef = useRef(false);
-  const focusSearchOnFullRef = useRef(false);
-
   const changeSheetLevel = useCallback((level: SheetLevel) => {
     if (isMobileSheetRef.current) setMobileSheetPadding(sheetMapPadding(level, sheetHeightsRef.current));
     setSheetLevel(level);
@@ -141,6 +138,9 @@ export function useMobileSheet(): MobileSheetApi {
     const begin = (target: EventTarget | null, x: number, y: number, time: number) => {
       sheetGestureRef.current = null;
       if (!isMobileSheetRef.current || !(target instanceof Element) || target.closest(SHEET_IGNORE_SELECTOR)) return;
+      // Close / Previous / Next live inside the detail grip strip — let their taps through.
+      // The dedicated sheet handle remains a drag target.
+      if (target.closest('button, a') && !target.closest('.v2-sheet-handle')) return;
       const grip = target.closest(SHEET_GRIP_SELECTOR);
       const scroller = grip ? null : target.closest<HTMLElement>(SHEET_SCROLL_SELECTOR);
       if (!grip && !scroller) return;
@@ -273,17 +273,13 @@ export function useMobileSheet(): MobileSheetApi {
     event.stopPropagation();
   }, []);
 
+  /** Search results drop under the input, so the sheet steps aside to its lowest level. */
   const openMobileSearch = useCallback(
     (searchRef: RefObject<HTMLInputElement | null>) => {
-      focusSearchOnFullRef.current = true;
-      if (sheetLevel === 'full') {
-        focusSearchOnFullRef.current = false;
-        searchRef.current?.focus({ preventScroll: true });
-        return;
-      }
-      changeSheetLevel('full');
+      if (sheetLevelRef.current !== 'peek') changeSheetLevel('peek');
+      searchRef.current?.focus({ preventScroll: true });
     },
-    [changeSheetLevel, sheetLevel]
+    [changeSheetLevel]
   );
 
   const mainStyle = isMobileSheet
@@ -311,7 +307,6 @@ export function useMobileSheet(): MobileSheetApi {
     openMobileSearch,
     onSheetMouseDown,
     onAsideClickCapture,
-    sheetHandleLabel: sheetLevel === 'full' ? 'Collapse panel' : 'Expand panel',
-    focusSearchOnFullRef
+    sheetHandleLabel: sheetLevel === 'full' ? 'Collapse panel' : 'Expand panel'
   };
 }

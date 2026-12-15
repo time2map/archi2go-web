@@ -42,6 +42,13 @@ export function Icon({ name }: { name: IconName }) {
         <path d="M19 13v6H5V5h6" />
       </>
     ),
+    info: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v6" />
+        <path d="M12 7h.01" />
+      </>
+    ),
     location: (
       <>
         <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" />
@@ -68,6 +75,13 @@ export function Icon({ name }: { name: IconName }) {
           r="7"
         />
         <path d="m20 20-4-4" />
+      </>
+    ),
+    studio: (
+      <>
+        <path d="M4 19V7l8-3 8 3v12" />
+        <path d="M9 19v-6h6v6" />
+        <path d="M9 10h6" />
       </>
     )
   };
@@ -154,22 +168,27 @@ export function V2Image({
   );
 }
 
-export function PhotoCredit({ photo }: { photo: PlacePhoto }) {
+export function PhotoCredit({ photo, linked = true }: { photo: PlacePhoto; linked?: boolean }) {
+  const author = photo.author || 'Unknown author';
   return (
     <span
-      className="v2-photo-credit"
-      onClick={(event) => event.stopPropagation()}>
+      className={`v2-photo-credit${linked ? '' : ' is-plain'}`}
+      onClick={linked ? (event) => event.stopPropagation() : undefined}>
       Photo{' '}
-      <a
-        href={photo.page}
-        target="_blank"
-        rel="noreferrer">
-        {photo.author || 'Unknown author'}
-      </a>
+      {linked ? (
+        <a
+          href={photo.page}
+          target="_blank"
+          rel="noreferrer">
+          {author}
+        </a>
+      ) : (
+        author
+      )}
       {photo.license ? (
         <>
           {', '}
-          {photo.licenseUrl ? (
+          {linked && photo.licenseUrl ? (
             <a
               href={photo.licenseUrl}
               target="_blank"
@@ -203,6 +222,34 @@ export function PlaceListSkeleton({ count = 8 }: { count?: number }) {
           </span>
         </article>
       ))}
+    </div>
+  );
+}
+
+/** Mirrors SearchResultRow and fills the fixed-height search drop. */
+export function SearchResultsSkeleton({ count = 8 }: { count?: number }) {
+  return (
+    <div className="v2-search-overlay-loading" role="status" aria-label="Searching">
+      <div className="v2-search-overlay-loading-head" aria-hidden="true">
+        <span className="v2-skel-line is-kicker" />
+      </div>
+      <div className="v2-search-overlay-loading-rows" aria-hidden="true">
+        {Array.from({ length: count }, (_, index) => (
+          <article key={index} className="v2-search-row is-skeleton">
+            <div className="v2-search-row-skel">
+              <span className="v2-search-row-thumb">
+                <span className="v2-skeleton" />
+              </span>
+              <span className="v2-search-row-copy">
+                <span className="v2-skel-line is-title" />
+                <span className="v2-skel-line is-kicker" />
+                <span className="v2-skel-line is-meta" />
+              </span>
+              <span className="v2-skel-line is-chevron" />
+            </div>
+          </article>
+        ))}
+      </div>
     </div>
   );
 }

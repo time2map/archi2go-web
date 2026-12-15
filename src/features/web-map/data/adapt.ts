@@ -2,7 +2,10 @@ import {
   CATEGORY_META,
   type CuratedCity,
   type CuratedPlace,
+  type PlaceArchitectCredit,
   type PlaceCategory,
+  type PlaceGeometry,
+  type PlaceGeometryKind,
   type PlacePhoto,
   type PlaceSource
 } from '../places';
@@ -15,7 +18,7 @@ export type ContentPhoto = {
   page: string;
   author: string;
   license: string;
-  licenseUrl: string;
+  licenseUrl: string | null;
 };
 
 export type ContentSource = {
@@ -27,18 +30,44 @@ export type ContentSource = {
   type?: string;
 };
 
+export type ContentArchitectCredit = {
+  id?: string | null;
+  name?: string | null;
+};
+
 export type ContentPlace = {
   id: string;
   title: string;
   architect?: string | null;
+  architects?: ContentArchitectCredit[] | null;
   year?: string | null;
   area?: string | null;
   group?: string | null;
   why?: string | null;
   sources?: string[];
   photos?: ContentPhoto[];
+  /** API shapes[] — non-empty means a line/area extent, forced into Walk. */
+  shapes?: unknown[] | null;
   coordinates: [number, number] | null;
+  geometryKind?: PlaceGeometryKind;
+  geometry?: PlaceGeometry;
 };
+
+function adaptArchitectCredits(
+  credits: ContentArchitectCredit[] | null | undefined
+): PlaceArchitectCredit[] {
+  if (!credits?.length) return [];
+  const seen = new Set<string>();
+  const out: PlaceArchitectCredit[] = [];
+  for (const credit of credits) {
+    const id = credit?.id?.trim();
+    const name = credit?.name?.trim();
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name });
+  }
+  return out;
+}
 
 export class CityNotFoundError extends Error {
   constructor(cityId: string) {
@@ -46,6 +75,9 @@ export class CityNotFoundError extends Error {
     this.name = 'CityNotFoundError';
   }
 }
+
+/** Pseudo-city id for GET /api/world — works outside curated city guides. */
+export const WORLD_CITY_ID = 'world';
 
 const CITY_COUNTRY: Record<string, string> = {
   madrid: 'Spain',
@@ -55,7 +87,8 @@ const CITY_COUNTRY: Record<string, string> = {
   paris: 'France',
   copenhagen: 'Denmark',
   rotterdam: 'Netherlands',
-  hamburg: 'Germany'
+  hamburg: 'Germany',
+  [WORLD_CITY_ID]: 'Worldwide'
 };
 
 const CITY_ART: Record<string, string> = {
@@ -66,7 +99,8 @@ const CITY_ART: Record<string, string> = {
   paris: '#7f879e',
   copenhagen: '#477353',
   rotterdam: '#2f6d74',
-  hamburg: '#715579'
+  hamburg: '#715579',
+  [WORLD_CITY_ID]: '#176b87'
 };
 
 const PLACEHOLDER_TONES = ['ochre', 'timber', 'stone', 'garden', 'concrete', 'brick', 'sand', 'red'] as const;
@@ -86,8 +120,47 @@ function median(values: number[]) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function isCategory(value: string | null | undefined): value is PlaceCategory {
-  return Boolean(value && value in CATEGORY_META);
+const LEGACY_WALK_IDS = new Set([
+  'cirkelbroen',
+  'cykelslangen',
+  'hofbogen-schieblock',
+  'kastrup',
+  'konditaget',
+  'lillelangebro',
+  'myh',
+  'rif010'
+]);
+
+const LEGACY_TOURISM_IDS = new Set([
+  'base',
+  'blueplanet',
+  'coloniaguell',
+  'darwin',
+  'energiebunker',
+  'ss-rotterdam'
+]);
+
+function placeHasShapes(place: Pick<ContentPlace, 'shapes'>): boolean {
+  return Boolean(place.shapes?.some(Boolean));
+}
+
+/**
+ * The API still exposes the previous five-group taxonomy. Accept the new values
+ * as soon as the content API ships them, while keeping existing guides useful.
+ * Non-empty shapes[] (streets, parks, areas) always maps to Walk.
+ */
+function adaptCategory(place: Pick<ContentPlace, 'id' | 'group' | 'shapes'>): PlaceCategory {
+  if (placeHasShapes(place)) return 'walk';
+  if (place.group === 'tourism' || place.group === 'walk') return place.group;
+  if (place.group === 'city-core') return 'tourism';
+  if (place.group === 'parks') return 'walk';
+  if (place.group === 'unusual') {
+    if (LEGACY_WALK_IDS.has(place.id)) return 'walk';
+    if (LEGACY_TOURISM_IDS.has(place.id)) return 'tourism';
+  }
+  // architecture, housing, most former unusual works, and unknown future values
+  // remain in the broad modernist/contemporary architecture collection.
+  return 'architecture';
 }
 
 export function adaptPhoto(photo: ContentPhoto): PlacePhoto {
@@ -100,18 +173,19 @@ export function adaptPhoto(photo: ContentPhoto): PlacePhoto {
     page: photo.page,
     author: photo.author,
     license: photo.license,
-    licenseUrl: photo.licenseUrl
+    licenseUrl: photo.licenseUrl ?? ''
   };
 }
 
 export function buildPlace(
   place: ContentPlace,
   citySources: Record<string, ContentSource>,
-  index: number
+  index: number,
+  fallbackWhy = 'A curated stop from the Archi2go city guide.'
 ): CuratedPlace | null {
   if (!place.coordinates) return null;
 
-  const category = isCategory(place.group) ? place.group : 'architecture';
+  const category = adaptCategory(place);
   const photos = (place.photos ?? []).filter((item) => item.src || item.thumb).map(adaptPhoto);
   const sources: PlaceSource[] = (place.sources ?? [])
     .map((sourceId) => citySources[sourceId])
@@ -122,16 +196,21 @@ export function buildPlace(
       url: source.url
     }));
 
+  const architects = adaptArchitectCredits(place.architects);
+
   return {
     id: place.id,
     title: place.title,
     type: CATEGORY_META[category].label,
     category,
     architect: place.architect ?? undefined,
+    architects: architects.length ? architects : undefined,
     year: place.year ?? undefined,
     area: place.area ?? undefined,
-    why: place.why?.trim() || 'A curated stop from the Archi2go city guide.',
+    why: place.why?.trim() || fallbackWhy,
     coordinates: place.coordinates,
+    geometryKind: place.geometryKind ?? 'point',
+    geometry: place.geometry,
     placeholderTone: PLACEHOLDER_TONES[index % PLACEHOLDER_TONES.length],
     photo: photos[0],
     photos,

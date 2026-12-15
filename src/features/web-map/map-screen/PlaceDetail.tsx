@@ -5,8 +5,8 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react';
-import { CATEGORY_META, type CuratedCity, type CuratedPlace } from '../places';
-import { AppMenu } from './AppMenu';
+import { WORLD_CITY_ID } from '../data/adapt';
+import { CATEGORY_META, placeArchitectCredits, type CuratedCity, type CuratedPlace } from '../places';
 import { isKeyboardNavigation } from './inputModality';
 import { commonsSearchUrl, googleMapsUrl, uniqueSources } from './photoUtils';
 import { Icon, PhotoCredit, V2Image } from './ui';
@@ -39,12 +39,15 @@ export function PlaceDetail({
   nextPlace,
   placePosition,
   placeCount,
+  sequenceLabel,
   onNavigatePlace,
   onBack,
   onOpenPhoto,
-  onOpenMenu,
-  onOpenAbout,
-  onOpenContact
+  backLabel = 'All places',
+  onExploreCity,
+  exploreCityLabel,
+  onShowOnMap,
+  onOpenArchitect
 }: {
   place: CuratedPlace;
   city: CuratedCity;
@@ -52,12 +55,19 @@ export function PlaceDetail({
   nextPlace: CuratedPlace | null;
   placePosition: number | null;
   placeCount: number;
+  sequenceLabel: string;
   onNavigatePlace: (place: CuratedPlace) => void;
   onBack: () => void;
   onOpenPhoto: (index: number) => void;
-  onOpenMenu: () => void;
-  onOpenAbout: () => void;
-  onOpenContact: () => void;
+  backLabel?: string;
+  /** Search / Architects cards: hand the place's city over to the main guide panel. */
+  onExploreCity?: () => void;
+  /** Overrides the default Explore / city-guide button label. */
+  exploreCityLabel?: string;
+  /** Search cards: move the map to this place on demand. */
+  onShowOnMap?: () => void;
+  /** Open Architects mode — prefer catalog `id` when the API split credits. */
+  onOpenArchitect?: (credit: { id?: string; name: string }) => void;
 }) {
   const backRef = useRef<HTMLButtonElement | null>(null);
   const thumbsRef = useRef<HTMLDivElement | null>(null);
@@ -75,6 +85,9 @@ export function PlaceDetail({
   const hasGallery = photoCount > 1;
   const category = CATEGORY_META[place.category];
   const publishers = uniqueSources(place.sources);
+  const architectCredits = placeArchitectCredits(place);
+  const isWorldMode = city.id === WORLD_CITY_ID;
+  const showSequence = placePosition !== null && placeCount > 1;
 
   const updateThumbOverflow = useCallback(() => {
     const el = thumbsRef.current;
@@ -123,30 +136,37 @@ export function PlaceDetail({
     return () => cancelAnimationFrame(frame);
   }, [photoIndex, updateThumbOverflow]);
 
+  const closeLabel = backLabel === 'All places' ? 'Close and return to list' : 'Close';
+  const closeTitle = backLabel === 'All places' ? 'Close' : backLabel;
+
   return (
     <>
-      <div className="v2-detail-bar">
-        <button
-          ref={backRef}
-          className="v2-detail-back"
-          type="button"
-          onClick={onBack}>
-          <Icon name="arrow-left" />
-          <span>All places</span>
-        </button>
+      <div className={`v2-detail-bar${showSequence ? ' has-sequence' : ''}`}>
         <div className="v2-detail-actions">
-          <span className="v2-detail-city">{city.name}</span>
-          <AppMenu
-            onOpen={onOpenMenu}
-            onAbout={onOpenAbout}
-            onContact={onOpenContact}
-          />
+          {onShowOnMap ? (
+            <button type="button" className="v2-detail-explore" onClick={onShowOnMap}>
+              <span>Show on map</span>
+              <Icon name="location" />
+            </button>
+          ) : null}
+        </div>
+        <div className="v2-detail-bar-end">
+          {!isWorldMode ? <span className="v2-detail-city">{city.name}</span> : null}
+          <button
+            ref={showSequence ? undefined : backRef}
+            className="v2-detail-back"
+            type="button"
+            aria-label={closeLabel}
+            title={closeTitle}
+            onClick={onBack}>
+            <Icon name="close" />
+          </button>
         </div>
       </div>
-      {placePosition !== null && placeCount > 1 ? (
+      {showSequence ? (
         <nav
           className="v2-detail-sequence"
-          aria-label="Move between places in the current list">
+          aria-label={`Move between places in ${sequenceLabel}`}>
           <button
             type="button"
             disabled={!previousPlace}
@@ -157,8 +177,11 @@ export function PlaceDetail({
           </button>
           <span
             className="v2-detail-sequence-count"
-            aria-label={`Place ${placePosition} of ${placeCount}`}>
-            {placePosition} / {placeCount}
+            aria-label={`Place ${placePosition} of ${placeCount} in ${sequenceLabel}`}>
+            <small>{sequenceLabel}</small>
+            <b>
+              {placePosition} / {placeCount}
+            </b>
           </span>
           <button
             type="button"
@@ -167,6 +190,16 @@ export function PlaceDetail({
             aria-label={nextPlace ? `Next place: ${nextPlace.title}` : 'No next place'}>
             <span>Next</span>
             <Icon name="chevron-right" />
+          </button>
+          {/* Mobile: close lives in this row so nothing can cover its hit target. */}
+          <button
+            ref={backRef}
+            className="v2-detail-back v2-detail-sequence-close"
+            type="button"
+            aria-label={closeLabel}
+            title={closeTitle}
+            onClick={onBack}>
+            <Icon name="close" />
           </button>
         </nav>
       ) : null}
@@ -241,26 +274,22 @@ export function PlaceDetail({
                   className={`v2-detail-track${dragOffset ? ' is-dragging' : ''}`}
                   style={{ transform: `translate3d(calc(${-photoIndex * 100}% + ${dragOffset}px), 0, 0)` }}>
                   {photos.map((item, index) => (
-                    <button
+                    <div
                       key={item.page || index}
                       className={`v2-detail-media v2-detail-slide tone-${place.placeholderTone}`}
-                      type="button"
-                      tabIndex={index === photoIndex ? 0 : -1}
-                      onClick={() => onOpenPhoto(index)}
-                      aria-label={`Open photo ${index + 1} of ${photoCount} of ${place.title}`}
                       aria-hidden={index !== photoIndex}>
                       {failedPhotos[index] ? (
                         <span className="v2-detail-slide-fallback">{place.title.charAt(0)}</span>
                       ) : (
                         <V2Image
                           src={item.src || item.thumb}
-                          alt={index === photoIndex ? `${place.title} in ${city.name}` : ''}
+                          alt={index === photoIndex ? `${place.title}${isWorldMode ? '' : ` in ${city.name}`}` : ''}
                           loading={index === 0 ? 'eager' : 'lazy'}
                           draggable={false}
                           onFail={() => setFailedPhotos((current) => ({ ...current, [index]: true }))}
                         />
                       )}
-                    </button>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -282,46 +311,51 @@ export function PlaceDetail({
                   <Icon name="chevron-right" />
                 </button>
               ) : null}
-              <span
-                className="v2-popup-zoom has-count"
-                data-label={`${photoIndex + 1} / ${photoCount}`}
-                aria-hidden="true">
+              <div
+                className="v2-detail-photo-count"
+                aria-live="polite">
+                {photoIndex + 1} / {photoCount}
+              </div>
+              <button
+                className="v2-popup-zoom"
+                type="button"
+                onClick={() => onOpenPhoto(photoIndex)}
+                aria-label={`Open photo ${photoIndex + 1} of ${photoCount} of ${place.title} fullscreen`}>
                 <svg
                   className="v2-icon"
-                  viewBox="0 0 24 24">
+                  viewBox="0 0 24 24"
+                  aria-hidden="true">
                   <path d="M14 4h6v6" />
                   <path d="M10 20H4v-6" />
                   <path d="m20 4-6.5 6.5" />
                   <path d="m4 20 6.5-6.5" />
                 </svg>
-              </span>
+              </button>
             </div>
           ) : (
-            <button
-              className={`v2-detail-media tone-${place.placeholderTone}`}
-              type="button"
-              onClick={() => onOpenPhoto(photoIndex)}
-              aria-label={`Open larger photo of ${place.title}`}>
+            <div className={`v2-detail-media tone-${place.placeholderTone}`}>
               <V2Image
                 src={photo.src || photo.thumb}
-                alt={`${place.title} in ${city.name}`}
+                alt={`${place.title}${isWorldMode ? '' : ` in ${city.name}`}`}
                 loading="eager"
                 onFail={() => setFailedPhotos((current) => ({ ...current, [photoIndex]: true }))}
               />
-              <span
+              <button
                 className="v2-popup-zoom"
-                data-label="Expand"
-                aria-hidden="true">
+                type="button"
+                onClick={() => onOpenPhoto(photoIndex)}
+                aria-label={`Open larger photo of ${place.title}`}>
                 <svg
                   className="v2-icon"
-                  viewBox="0 0 24 24">
+                  viewBox="0 0 24 24"
+                  aria-hidden="true">
                   <path d="M14 4h6v6" />
                   <path d="M10 20H4v-6" />
                   <path d="m20 4-6.5 6.5" />
                   <path d="m4 20 6.5-6.5" />
                 </svg>
-              </span>
-            </button>
+              </button>
+            </div>
           )
         ) : (
           <PopupPlaceholder
@@ -364,14 +398,29 @@ export function PlaceDetail({
         ) : null}
 
         <div className="v2-detail-body">
-          <div className="v2-popup-kicker">{category.label}</div>
+          <div className="v2-popup-kicker">{isWorldMode ? 'Modern architecture' : category.label}</div>
           <h2 id="v2-detail-title">{place.title}</h2>
-          {place.architect || place.year || place.area ? (
+          {architectCredits.length || place.year || place.area ? (
             <dl className="v2-popup-meta">
-              {place.architect ? (
+              {architectCredits.length ? (
                 <div>
-                  <dt>Architect</dt>
-                  <dd>{place.architect}</dd>
+                  <dt>{architectCredits.length > 1 ? 'Architects' : 'Architect'}</dt>
+                  <dd
+                    className={`v2-popup-meta-architects${architectCredits.length > 1 ? ' is-stack' : ''}`}>
+                    {architectCredits.map((credit, index) =>
+                      onOpenArchitect ? (
+                        <button
+                          key={credit.id ?? `${credit.name}-${index}`}
+                          type="button"
+                          className="v2-popup-meta-link"
+                          onClick={() => onOpenArchitect(credit)}>
+                          {credit.name}
+                        </button>
+                      ) : (
+                        <span key={credit.id ?? `${credit.name}-${index}`}>{credit.name}</span>
+                      )
+                    )}
+                  </dd>
                 </div>
               ) : null}
               {place.year ? (
@@ -401,12 +450,34 @@ export function PlaceDetail({
             </span>
             <span className="v2-popup-directions-copy">
               <strong>Open in Google Maps</strong>
-              <small>{place.area ? `${place.area}, ${city.name}` : city.name}</small>
+              <small>
+                {isWorldMode ? (place.area ?? 'Outside city guides') : place.area ? `${place.area}, ${city.name}` : city.name}
+              </small>
             </span>
             <span className="v2-popup-directions-arrow">
               <Icon name="arrow-up-right" />
             </span>
           </a>
+
+          {onExploreCity ? (
+            <button
+              type="button"
+              className="v2-popup-directions v2-detail-guide-link"
+              onClick={onExploreCity}>
+              <span className="v2-popup-directions-icon">
+                <Icon name="studio" />
+              </span>
+              <span className="v2-popup-directions-copy">
+                <strong>
+                  {exploreCityLabel ?? (isWorldMode ? 'Explore between cities' : `${city.name} city guide`)}
+                </strong>
+                <small>{isWorldMode ? 'Modern architecture outside city guides' : `All places in ${city.name}`}</small>
+              </span>
+              <span className="v2-popup-directions-arrow">
+                <Icon name="chevron-right" />
+              </span>
+            </button>
+          ) : null}
 
           {publishers.length > 0 ? (
             <section
