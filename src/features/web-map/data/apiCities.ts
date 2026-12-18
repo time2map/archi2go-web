@@ -3,6 +3,8 @@ import type { CitySummary, CuratedCity, CuratedPlace, PlaceGeometry, PlaceGeomet
 import {
   CityNotFoundError,
   WORLD_CITY_ID,
+  isBetweenCitiesId,
+  normalizeGuideId,
   adaptPhoto,
   buildCity,
   buildPlace,
@@ -12,7 +14,7 @@ import {
   type ContentSource
 } from './adapt';
 
-export { WORLD_CITY_ID };
+export { WORLD_CITY_ID, isBetweenCitiesId, normalizeGuideId };
 
 type ApiMarker = {
   lat: number;
@@ -89,10 +91,10 @@ type ApiCityPlaces = {
   places: ApiPlace[];
 };
 
-type ApiWorldPlaces = {
-  world: ApiCitySummary;
+type ApiBetweenCitiesPlaces = {
+  betweenCities: ApiCitySummary; // id: 'between-cities'
   sources: Record<string, ContentSource>;
-  places: ApiPlace[];
+  places: ApiPlace[]; // group: 'architecture' | 'tourism' | 'walk'
 };
 
 // The backend doesn't allow CORS from localhost: in dev Vite proxies /api to the same backend.
@@ -247,16 +249,22 @@ export async function fetchApiCity(cityId: string): Promise<CuratedCity> {
   return adaptGuide(data.city, data.sources, data.places);
 }
 
-/** Beyond cities: top-firm works outside curated city guides, for the overview map. */
-export async function fetchApiWorld(): Promise<CuratedCity> {
-  const data = await getJson<ApiWorldPlaces>('/api/world?geometry=1', () => new CityNotFoundError(WORLD_CITY_ID));
+/** Between cities guide — places outside curated city guides (`GET /api/between-cities`). */
+export async function fetchApiBetweenCities(): Promise<CuratedCity> {
+  const data = await getJson<ApiBetweenCitiesPlaces>(
+    '/api/between-cities?geometry=1',
+    () => new CityNotFoundError(WORLD_CITY_ID)
+  );
   return adaptGuide(
-    data.world,
+    { ...data.betweenCities, id: WORLD_CITY_ID },
     data.sources,
-    data.places.filter((place) => place.group === 'architecture'),
-    'A notable work of modern architecture beyond the city guides.'
+    data.places,
+    'A notable work beyond the city guides.'
   );
 }
+
+/** @deprecated Use fetchApiBetweenCities — kept for call-site compatibility. */
+export const fetchApiWorld = fetchApiBetweenCities;
 
 type ApiSinglePlace = {
   city: ApiCitySummary;
@@ -269,20 +277,22 @@ export type SinglePlaceResult = {
   place: CuratedPlace;
 };
 
-/** One place with geometry — `GET /api/cities/:id/places/:placeId` or `/api/world/places/:placeId`. */
+/** One place with geometry — city guide or `GET /api/between-cities/places/:placeId`. */
 export async function fetchApiPlace(cityId: string, placeId: string): Promise<SinglePlaceResult> {
-  const path =
-    cityId === WORLD_CITY_ID
-      ? `/api/world/places/${encodeURIComponent(placeId)}?geometry=1`
-      : `/api/cities/${encodeURIComponent(cityId)}/places/${encodeURIComponent(placeId)}?geometry=1`;
-  const data = await getJson<ApiSinglePlace>(path, () => new CityNotFoundError(`${cityId}/${placeId}`));
-  const fallbackWhy =
-    data.city.id === WORLD_CITY_ID
-      ? 'A notable work of modern architecture beyond the city guides.'
-      : undefined;
-  const adapted = adaptGuide(data.city, data.sources, [data.place], fallbackWhy);
+  const guideId = normalizeGuideId(cityId);
+  const path = isBetweenCitiesId(guideId)
+    ? `/api/between-cities/places/${encodeURIComponent(placeId)}?geometry=1`
+    : `/api/cities/${encodeURIComponent(guideId)}/places/${encodeURIComponent(placeId)}?geometry=1`;
+  const data = await getJson<ApiSinglePlace>(path, () => new CityNotFoundError(`${guideId}/${placeId}`));
+  const citySummary = isBetweenCitiesId(data.city.id)
+    ? { ...data.city, id: WORLD_CITY_ID }
+    : data.city;
+  const fallbackWhy = isBetweenCitiesId(citySummary.id)
+    ? 'A notable work beyond the city guides.'
+    : undefined;
+  const adapted = adaptGuide(citySummary, data.sources, [data.place], fallbackWhy);
   const place = adapted.places[0];
-  if (!place) throw new CityNotFoundError(`${cityId}/${placeId}`);
+  if (!place) throw new CityNotFoundError(`${guideId}/${placeId}`);
   return {
     city: {
       ...adapted,
@@ -314,10 +324,21 @@ type ApiSearchGroup = {
   hits: ApiSearchHit[];
 };
 
+/** Bureau card from `GET /api/search/places` — open with `GET /api/architects/{id}`. */
+type ApiSearchArchitect = {
+  id: string;
+  name: string;
+  projectCount: number;
+  cityProjectCount: number;
+  viewportProjectCount: number;
+  cover?: ApiPhoto | null;
+};
+
 type ApiSearchPlaces = {
   query: string;
   status: 'results' | 'similar' | 'empty';
   groups: ApiSearchGroup[];
+  architects: ApiSearchArchitect[];
 };
 
 export type SearchPlaceHit = {
@@ -326,10 +347,30 @@ export type SearchPlaceHit = {
   place: CuratedPlace;
 };
 
+export type SearchArchitectHit = {
+  id: string;
+  name: string;
+  projectCount: number;
+  cityProjectCount: number;
+  viewportProjectCount: number;
+  cover?: ReturnType<typeof adaptPhoto>;
+};
+
 export type SearchPlacesResult = {
   status: 'results' | 'similar' | 'empty';
   hits: SearchPlaceHit[];
   groups: Array<{ kind: ApiSearchGroup['kind']; label: string; hits: SearchPlaceHit[] }>;
+  architects: SearchArchitectHit[];
+};
+
+/** Options for `GET /api/search/places` (beyond `q`). */
+export type SearchPlacesQuery = {
+  cityId: string;
+  /** Map viewport `west,south,east,north` — ranks places/bureaus on screen first. */
+  bbox?: [west: number, south: number, east: number, north: number] | null;
+  /** Max bureaus (API default 8; `0` = none). */
+  architectsLimit?: number;
+  signal?: AbortSignal;
 };
 
 const SEARCH_PLACEHOLDER_TONES = ['ochre', 'timber', 'stone', 'garden', 'concrete', 'brick', 'sand', 'red'] as const;
@@ -363,30 +404,49 @@ function adaptLightSearchHit(hit: ApiSearchHit, index: number): SearchPlaceHit |
     sources: []
   };
 
+  const normalizedCityId = normalizeGuideId(cityId);
   const city: CuratedCity = {
-    id: cityId,
-    name: hit.city.name?.trim() || (cityId === WORLD_CITY_ID ? 'Between cities' : cityId),
-    country: hit.city.country?.trim() || cityCountry(cityId),
+    id: normalizedCityId,
+    name:
+      hit.city.name?.trim() ||
+      (isBetweenCitiesId(normalizedCityId) ? 'Between cities' : normalizedCityId),
+    country: hit.city.country?.trim() || cityCountry(normalizedCityId),
     updated: '',
     placeCount: 1,
-    art: cityArt(cityId),
+    art: cityArt(normalizedCityId),
     center: [Number.NaN, Number.NaN],
     places: [place]
   };
 
-  return { key: hit.key, city, place };
+  return { key: `${normalizedCityId}:${placeId}`, city, place };
 }
 
-/** Global place search across city guides + between-cities. */
+function adaptSearchArchitect(hit: ApiSearchArchitect): SearchArchitectHit | null {
+  if (!hit?.id || !hit.name?.trim()) return null;
+  return {
+    id: hit.id,
+    name: hit.name.trim(),
+    projectCount: hit.projectCount ?? 0,
+    cityProjectCount: hit.cityProjectCount ?? 0,
+    viewportProjectCount: hit.viewportProjectCount ?? 0,
+    cover: hit.cover && (hit.cover.src || hit.cover.thumb) ? adaptPhoto(hit.cover) : undefined
+  };
+}
+
+/** Global place + bureau search across city guides + between-cities (`GET /api/search/places`). */
 export async function fetchApiSearchPlaces(
   query: string,
-  cityId: string,
-  signal?: AbortSignal
+  { cityId, bbox, architectsLimit, signal }: SearchPlacesQuery
 ): Promise<SearchPlacesResult> {
   const q = query.trim();
-  if (!q) return { status: 'empty', hits: [], groups: [] };
+  if (!q) return { status: 'empty', hits: [], groups: [], architects: [] };
 
-  const params = new URLSearchParams({ q, cityId });
+  const params = new URLSearchParams({ q, cityId: normalizeGuideId(cityId) });
+  if (bbox && bbox.every((value) => Number.isFinite(value))) {
+    params.set('bbox', bbox.map((value) => String(value)).join(','));
+  }
+  if (architectsLimit !== undefined) params.set('architectsLimit', String(architectsLimit));
+
   const response = await fetch(`${API_BASE}/api/search/places?${params}`, {
     headers: { Accept: 'application/json' },
     signal
@@ -414,11 +474,16 @@ export async function fetchApiSearchPlaces(
     }))
     .filter((group) => group.hits.length);
 
+  const architects = (data.architects ?? [])
+    .map(adaptSearchArchitect)
+    .filter((hit): hit is SearchArchitectHit => Boolean(hit));
+
   const hits = [...byKey.values()];
   return {
-    status: data.status ?? (hits.length ? 'results' : 'empty'),
+    status: data.status ?? (hits.length || architects.length ? 'results' : 'empty'),
     hits,
-    groups
+    groups,
+    architects
   };
 }
 
@@ -432,6 +497,21 @@ type ApiArchitectSummary = {
 type ApiArchitectsList = {
   status: 'results' | 'empty';
   architects: ApiArchitectSummary[];
+};
+
+type ApiFeaturedArchitects = {
+  architects: ApiArchitectSummary[];
+};
+
+type ApiAggregatePlace = ApiPlace & {
+  city: ApiSearchCity;
+};
+
+type ApiAggregatePlaces = {
+  places: ApiAggregatePlace[];
+  sources: Record<string, ContentSource>;
+  total: number;
+  nextCursor: string | null;
 };
 
 type ApiArchitectProject = {
@@ -468,6 +548,21 @@ export type ArchitectDetailResult = {
   projects: ArchitectProjectHit[];
 };
 
+export type AggregatePlacesQuery = {
+  architectIds: string[];
+  group?: 'architecture' | 'tourism' | 'walk';
+  bbox?: [west: number, south: number, east: number, north: number] | null;
+  limit?: number;
+  cursor?: string | null;
+  signal?: AbortSignal;
+};
+
+export type AggregatePlacesResult = {
+  hits: SearchPlaceHit[];
+  total: number;
+  nextCursor: string | null;
+};
+
 function adaptArchitectProject(project: ApiArchitectProject, index: number): ArchitectProjectHit | null {
   if (!project?.key || !project.city?.id || !project.title?.trim()) return null;
 
@@ -499,13 +594,16 @@ function adaptArchitectProject(project: ApiArchitectProject, index: number): Arc
     sources: []
   };
 
+  const normalizedCityId = normalizeGuideId(cityId);
   const city: CuratedCity = {
-    id: cityId,
-    name: project.city.name?.trim() || (cityId === WORLD_CITY_ID ? 'Between cities' : cityId),
-    country: project.city.country?.trim() || cityCountry(cityId),
+    id: normalizedCityId,
+    name:
+      project.city.name?.trim() ||
+      (isBetweenCitiesId(normalizedCityId) ? 'Between cities' : normalizedCityId),
+    country: project.city.country?.trim() || cityCountry(normalizedCityId),
     updated: '',
     placeCount: 1,
-    art: cityArt(cityId),
+    art: cityArt(normalizedCityId),
     center: hasCoords ? [coords![0], coords![1]] : [Number.NaN, Number.NaN],
     places: [place]
   };
@@ -532,6 +630,75 @@ export async function fetchApiArchitects(query?: string, signal?: AbortSignal): 
     projectCount: item.projectCount ?? 0,
     cover: item.cover && (item.cover.src || item.cover.thumb) ? adaptPhoto(item.cover) : undefined
   }));
+}
+
+/** Curated Top-10 picker (`GET /api/architects/featured`). */
+export async function fetchApiFeaturedArchitects(signal?: AbortSignal): Promise<ArchitectSummary[]> {
+  const path = '/api/architects/featured';
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { Accept: 'application/json' },
+    signal
+  });
+  if (!response.ok) throw new Error(`${path} responded with ${response.status}`);
+  const data = (await response.json()) as ApiFeaturedArchitects;
+  return (data.architects ?? [])
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      projectCount: item.projectCount ?? 0,
+      cover: item.cover && (item.cover.src || item.cover.thumb) ? adaptPhoto(item.cover) : undefined
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
+/** One global filtered page (`GET /api/places`). */
+export async function fetchApiAggregatePlaces({
+  architectIds,
+  group,
+  bbox,
+  limit = 100,
+  cursor,
+  signal
+}: AggregatePlacesQuery): Promise<AggregatePlacesResult> {
+  const params = new URLSearchParams({
+    architectIds: architectIds.join(','),
+    limit: String(limit)
+  });
+  if (group) params.set('group', group);
+  if (bbox) params.set('bbox', bbox.map(String).join(','));
+  if (cursor) params.set('cursor', cursor);
+
+  const path = `/api/places?${params}`;
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: { Accept: 'application/json' },
+    signal
+  });
+  if (!response.ok) throw new Error(`${path} responded with ${response.status}`);
+  const data = (await response.json()) as ApiAggregatePlaces;
+  const hits = (data.places ?? []).flatMap((item): SearchPlaceHit[] => {
+    const cityId = normalizeGuideId(item.city.id);
+    const cityName =
+      item.city.name?.trim() || (isBetweenCitiesId(cityId) ? 'Between cities' : cityId);
+    const adapted = adaptGuide(
+      { id: cityId, name: cityName, updated: '' },
+      data.sources ?? {},
+      [item]
+    );
+    const place = adapted.places[0];
+    if (!place) return [];
+    const city: CuratedCity = {
+      ...adapted,
+      country: item.city.country?.trim() || cityCountry(cityId),
+      center: place.coordinates,
+      placeCount: 1
+    };
+    return [{ key: `${cityId}:${place.id}`, city, place }];
+  });
+  return {
+    hits,
+    total: data.total ?? hits.length,
+    nextCursor: data.nextCursor ?? null
+  };
 }
 
 /** Projects for one architect (`GET /api/architects/:id`). */

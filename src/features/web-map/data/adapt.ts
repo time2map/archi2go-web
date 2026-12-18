@@ -76,8 +76,20 @@ export class CityNotFoundError extends Error {
   }
 }
 
-/** Pseudo-city id for GET /api/world — works outside curated city guides. */
-export const WORLD_CITY_ID = 'world';
+/** Pseudo-city id for GET /api/between-cities — works outside curated city guides. */
+export const WORLD_CITY_ID = 'between-cities';
+/** Pre-rename id still found in bookmarks / localStorage / older search hits. */
+export const WORLD_CITY_ID_LEGACY = 'world';
+
+/** Normalize legacy `world` → `between-cities`. */
+export function normalizeGuideId(cityId: string) {
+  return cityId === WORLD_CITY_ID_LEGACY ? WORLD_CITY_ID : cityId;
+}
+
+/** True for Between cities (current or legacy id). */
+export function isBetweenCitiesId(cityId: string | null | undefined) {
+  return cityId === WORLD_CITY_ID || cityId === WORLD_CITY_ID_LEGACY;
+}
 
 const CITY_COUNTRY: Record<string, string> = {
   madrid: 'Spain',
@@ -88,7 +100,8 @@ const CITY_COUNTRY: Record<string, string> = {
   copenhagen: 'Denmark',
   rotterdam: 'Netherlands',
   hamburg: 'Germany',
-  [WORLD_CITY_ID]: 'Worldwide'
+  [WORLD_CITY_ID]: 'Worldwide',
+  [WORLD_CITY_ID_LEGACY]: 'Worldwide'
 };
 
 const CITY_ART: Record<string, string> = {
@@ -100,7 +113,8 @@ const CITY_ART: Record<string, string> = {
   copenhagen: '#477353',
   rotterdam: '#2f6d74',
   hamburg: '#715579',
-  [WORLD_CITY_ID]: '#176b87'
+  [WORLD_CITY_ID]: '#176b87',
+  [WORLD_CITY_ID_LEGACY]: '#176b87'
 };
 
 const PLACEHOLDER_TONES = ['ochre', 'timber', 'stone', 'garden', 'concrete', 'brick', 'sand', 'red'] as const;

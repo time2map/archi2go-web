@@ -5,9 +5,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useTransition,
   type Ref
 } from 'react';
+import { flushSync } from 'react-dom';
 import type { Map as MapboxMap } from 'mapbox-gl';
 import '@fontsource-variable/instrument-sans/wdth.css';
 import '@fontsource/ibm-plex-mono/latin-400.css';
@@ -17,14 +17,16 @@ import './design-two.css';
 import {
   CityNotFoundError,
   WORLD_CITY_ID,
-  defaultCityId,
   loadArchitect,
+  loadAggregatePlaces,
   loadArchitects,
   loadCity,
   loadCitySummaries,
+  loadFeaturedArchitects,
   loadPlace,
   loadWorld,
-  searchPlaces
+  searchPlaces,
+  type ArchitectSummary
 } from './data/cityData';
 import {
   EUROPE_OVERVIEW,
@@ -42,6 +44,7 @@ import {
   CITY_ENTER_FROM_WORLD_ZOOM,
   CITY_ZOOM,
   COMPACT_PIN_ZOOM,
+  DEFAULT_CATEGORY,
   WORLD_CITY_PINS_ZOOM,
   WORLD_ENTER_ZOOM,
   FILTERS,
@@ -58,13 +61,14 @@ import {
   type SheetLevel
 } from './map-screen/config';
 import { isKeyboardNavigation } from './map-screen/inputModality';
-import { detectInitialCityId, nearestCityId } from './map-screen/cityLocation';
+import { nearestCityId } from './map-screen/cityLocation';
 import { MapCanvas } from './map-screen/MapCanvas';
 import {
   foldArchitectName,
   matchArchitectCollection,
   type ArchitectCollection
 } from './map-screen/architectFixtures';
+import { suggestCities } from './map-screen/citySuggest';
 import { GlobalSearchPanel } from './map-screen/GlobalSearchPanel';
 import {
   groupHits,
@@ -109,7 +113,8 @@ type CameraSnapshot = {
 const EMPTY_GLOBAL_SEARCH: GlobalPlaceSearchResult = {
   status: 'empty',
   hits: [],
-  groups: []
+  groups: [],
+  architects: []
 };
 
 function readCamera(map: MapboxMap): CameraSnapshot {
@@ -176,9 +181,9 @@ export function MapScreen() {
   useEffect(() => {
     let cancelled = false;
     setBootError(null);
-    const shouldDetectLocation = window.location.pathname === '/';
-    // A root launch is location-driven; only explicit city routes are safe to preload.
-    const requested = shouldDetectLocation ? null : requestedCityId();
+    // Home screen is Between cities; deep links (`/madrid`, …) still win.
+    const isRootPath = window.location.pathname === '/';
+    const requested = isRootPath ? WORLD_CITY_ID : requestedCityId();
     if (requested) (requested === WORLD_CITY_ID ? loadWorld() : loadCity(requested)).catch(() => undefined);
 
     const adopt = (cities: CitySummary[], initialCity: CuratedCity) => {
@@ -202,18 +207,14 @@ export function MapScreen() {
 
     loadCitySummaries()
       .then(async (cities) => {
-        const fallbackId = defaultCityId(cities);
-        if (!fallbackId) throw new Error('No city guides found.');
+        if (cities.length === 0) throw new Error('No city guides found.');
         const guideIds = [...cities.map((city) => city.id), WORLD_CITY_ID];
-        let { cityId } = parseRoute(guideIds, fallbackId);
+        let { cityId } = parseRoute(guideIds, WORLD_CITY_ID);
 
         try {
-          if (shouldDetectLocation) {
-            // Warm the guaranteed fallback while the browser resolves the optional location permission.
-            const fallbackRequest = loadCity(fallbackId);
-            cityId = await detectInitialCityId(cities, fallbackId);
-            const initialCity = cityId === fallbackId ? await fallbackRequest : await loadCity(cityId);
-            adopt(cities, initialCity);
+          if (isRootPath) {
+            cityId = WORLD_CITY_ID;
+            adopt(cities, await loadWorld());
             return;
           }
 
@@ -268,7 +269,8 @@ function MapScreenContent({
   onRetryBoot: () => void;
 }) {
   const cityIds = useMemo(() => [...cities.map((city) => city.id), WORLD_CITY_ID], [cities]);
-  const fallbackCityId = defaultCityId(cities) ?? initialCity.id;
+  /** Invalid / missing city routes fall back to Between cities (home). */
+  const fallbackCityId = WORLD_CITY_ID;
   const previewLoading = useMemo(readPreviewLoading, []);
   const loadingMode = useMemo(() => {
     const value = new URLSearchParams(window.location.search).get('loading');
@@ -298,7 +300,21 @@ function MapScreenContent({
   const activeCityIdRef = useRef(activeCityId);
   activeCityIdRef.current = activeCityId;
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(initialRoute.placeId);
-  const [activeCategory, setActiveCategory] = useState<CategoryFilter>('architecture');
+  const [activeCategory, setActiveCategory] = useState<CategoryFilter>(() => {
+    const place = initialRoute.placeId
+      ? initialCity.places.find((candidate) => candidate.id === initialRoute.placeId)
+      : null;
+    if (!place) return DEFAULT_CATEGORY;
+    // Between cities hides Walk below city zoom; a walk deep link opens in the default filter.
+    if (
+      place.category === 'walk' &&
+      initialCity.id === WORLD_CITY_ID &&
+      EUROPE_OVERVIEW.zoom < CITY_ZOOM
+    ) {
+      return DEFAULT_CATEGORY;
+    }
+    return place.category;
+  });
   const [query, setQuery] = useState('');
   // Overlay under the map search input: list or compact card. Left guide stays put.
   const [searchPanelOpen, setSearchPanelOpen] = useState(false);
@@ -320,6 +336,16 @@ function MapScreenContent({
   const globalSearchActive = searchPanelOpen || searchReading;
   const globalSearchActiveRef = useRef(globalSearchActive);
   globalSearchActiveRef.current = globalSearchActive;
+  const [featuredBureaus, setFeaturedBureaus] = useState<ArchitectSummary[]>([]);
+  const [featuredBureausLoading, setFeaturedBureausLoading] = useState(true);
+  const [featuredBureausError, setFeaturedBureausError] = useState<string | null>(null);
+  const [selectedBureaus, setSelectedBureaus] = useState<ArchitectSummary[]>([]);
+  const [bureauFilterHits, setBureauFilterHits] = useState<GlobalPlaceHit[]>([]);
+  const [bureauFilterTotal, setBureauFilterTotal] = useState(0);
+  const [bureauFilterLoading, setBureauFilterLoading] = useState(false);
+  const [bureauFilterError, setBureauFilterError] = useState<string | null>(null);
+  const selectedBureauIds = useMemo(() => selectedBureaus.map((bureau) => bureau.id), [selectedBureaus]);
+  const bureauFilterActive = selectedBureauIds.length > 0;
   const architectsRouteRef = useRef(readArchitectsRoute());
   const [architectsOpen, setArchitectsOpen] = useState(() => architectsRouteRef.current.open);
   const [architectCatalog, setArchitectCatalog] = useState<ArchitectCollection[]>([]);
@@ -396,7 +422,6 @@ function MapScreenContent({
     url.searchParams.delete('contact');
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
   }, []);
-  const [isCityPending, startCityTransition] = useTransition();
   const [previewPlaceId, setPreviewPlaceId] = useState<string | null>(null);
   const [highlightedPlaceId, setHighlightedPlaceId] = useState<string | null>(null);
   /** After Explore city guide: scroll the place grid to this card once the list mounts. */
@@ -404,7 +429,13 @@ function MapScreenContent({
   const [buildings3d, setBuildings3d] = useState(() => localStorage.getItem(BUILDINGS_3D_STORAGE_KEY) !== 'off');
   // Only the threshold matters for rendering; storing the raw zoom re-rendered every marker each frame.
   const [atBuildingsZoom, setAtBuildingsZoom] = useState(() => Boolean(initialRoute.placeId));
-  const [mapZoom, setMapZoom] = useState(() => (initialRoute.placeId ? PLACE_ZOOM : CITY_ZOOM));
+  const [mapZoom, setMapZoom] = useState(() =>
+    initialRoute.placeId
+      ? PLACE_ZOOM
+      : initialCity.id === WORLD_CITY_ID
+        ? EUROPE_OVERVIEW.zoom
+        : CITY_ZOOM
+  );
   const zoomModesRef = useRef({ buildings: atBuildingsZoom, compactPins: isCompactPins });
   const buildings3dRef = useRef(buildings3d);
   buildings3dRef.current = buildings3d;
@@ -439,6 +470,132 @@ function MapScreenContent({
   } = sheet;
   const sheetLevelRef = useRef(sheetLevel);
   sheetLevelRef.current = sheetLevel;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setFeaturedBureausLoading(true);
+    setFeaturedBureausError(null);
+    loadFeaturedArchitects(controller.signal)
+      .then((architects) => {
+        setFeaturedBureaus(architects);
+        setFeaturedBureausLoading(false);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setFeaturedBureaus([]);
+        setFeaturedBureausLoading(false);
+        setFeaturedBureausError(reason instanceof Error ? reason.message : 'Architects are unavailable');
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedBureauIds.length) {
+      setBureauFilterHits([]);
+      setBureauFilterTotal(0);
+      setBureauFilterLoading(false);
+      setBureauFilterError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setBureauFilterLoading(true);
+    setBureauFilterError(null);
+    loadAggregatePlaces({
+      architectIds: selectedBureauIds,
+      group: activeCategory === 'all' ? undefined : activeCategory,
+      bbox: resultBounds
+        ? [resultBounds.west, resultBounds.south, resultBounds.east, resultBounds.north]
+        : null,
+      signal: controller.signal
+    })
+      .then(({ hits, total }) => {
+        if (controller.signal.aborted) return;
+        setBureauFilterHits(hits);
+        setBureauFilterTotal(total);
+        setBureauFilterLoading(false);
+        setResultsVersion((value) => value + 1);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setBureauFilterHits([]);
+        setBureauFilterTotal(0);
+        setBureauFilterLoading(false);
+        setBureauFilterError(reason instanceof Error ? reason.message : 'Architect projects are unavailable');
+      });
+    return () => controller.abort();
+  }, [activeCategory, resultBounds, selectedBureauIds]);
+
+  const addBureauFilter = useCallback((bureau: ArchitectSummary) => {
+    setSelectedBureaus((current) =>
+      current.some((item) => item.id === bureau.id)
+        ? current
+        : [...current, bureau].sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+          )
+    );
+    setSelectedPlaceId(null);
+    setSequence(null);
+  }, []);
+
+  const toggleBureauFilter = useCallback((bureau: ArchitectSummary) => {
+    setSelectedBureaus((current) =>
+      current.some((item) => item.id === bureau.id)
+        ? current.filter((item) => item.id !== bureau.id)
+        : [...current, bureau].sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+          )
+    );
+    setSelectedPlaceId(null);
+    setSequence(null);
+  }, []);
+
+  const clearBureauFilters = useCallback(() => {
+    setSelectedBureaus([]);
+    setSelectedPlaceId(null);
+    setSequence(null);
+  }, []);
+
+  const selectAllFeaturedBureaus = useCallback(() => {
+    setSelectedBureaus((current) => {
+      const byId = new Map(current.map((bureau) => [bureau.id, bureau]));
+      for (const bureau of featuredBureaus) byId.set(bureau.id, bureau);
+      return [...byId.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      );
+    });
+    setSelectedPlaceId(null);
+    setSequence(null);
+  }, [featuredBureaus]);
+
+  const addArchitectCreditFilter = useCallback(
+    async (credit: { id?: string; name: string }) => {
+      const known = [...selectedBureaus, ...featuredBureaus].find(
+        (bureau) =>
+          (credit.id && bureau.id === credit.id) ||
+          foldArchitectName(bureau.name) === foldArchitectName(credit.name)
+      );
+      if (known) {
+        addBureauFilter(known);
+        return;
+      }
+      if (credit.id) {
+        addBureauFilter({ id: credit.id, name: credit.name, projectCount: 0 });
+        return;
+      }
+      try {
+        const matches = await loadArchitects(credit.name);
+        const match =
+          matches.find(
+            (bureau) => foldArchitectName(bureau.name) === foldArchitectName(credit.name)
+          ) ?? matches[0];
+        if (match) addBureauFilter(match);
+      } catch {
+        // Keep the place card usable when bureau lookup is temporarily unavailable.
+      }
+    },
+    [addBureauFilter, featuredBureaus, selectedBureaus]
+  );
 
   // Reload catalog (and selected bureau) when Architects was open from the URL.
   useEffect(() => {
@@ -569,23 +726,37 @@ function MapScreenContent({
 
   const activeCity = cityCache[activeCityId] ?? initialCity;
   const isWorldMode = activeCity.id === WORLD_CITY_ID;
-  const places = useMemo(
-    () => (isWorldMode ? activeCity.places.filter((place) => place.category === 'architecture') : activeCity.places),
-    [activeCity, isWorldMode]
+  // Between cities shows a bureau's projects worldwide; a city guide keeps only that city's projects.
+  const scopedBureauHits = useMemo(
+    () => (isWorldMode ? bureauFilterHits : bureauFilterHits.filter((hit) => hit.city.id === activeCity.id)),
+    [activeCity.id, bureauFilterHits, isWorldMode]
   );
-  // City guides keep the whole city list. Only Between cities commits a map area.
+  const places = useMemo(
+    () => (bureauFilterActive ? scopedBureauHits.map((hit) => hit.place) : activeCity.places),
+    [activeCity.places, bureauFilterActive, scopedBureauHits]
+  );
+  const bureauHitByPlaceId = useMemo(
+    () => new Map(scopedBureauHits.map((hit) => [hit.place.id, hit])),
+    [scopedBureauHits]
+  );
+  // Filter by map area: list follows committed viewport bounds (city + Between cities).
   const resultPlaces = useMemo(
-    () =>
-      isWorldMode && resultBounds ? places.filter((place) => isPlaceInsideBounds(place, resultBounds)) : places,
-    [isWorldMode, places, resultBounds]
+    () => (resultBounds ? places.filter((place) => isPlaceInsideBounds(place, resultBounds)) : places),
+    [places, resultBounds]
   );
 
-  // Keep every category visible so an empty collection has an actionable state instead of disappearing.
-  const availableFilters = FILTERS;
+  // Between cities below city zoom: walks stay in All as points. The Walk tab returns at city zoom.
+  const walkFilterVisible = !isWorldMode || mapZoom >= CITY_ZOOM;
+  const availableFilters = useMemo(
+    () => (walkFilterVisible ? FILTERS : FILTERS.filter((filter) => filter.value !== 'walk')),
+    [walkFilterVisible]
+  );
   const activeCategoryLabel =
-    isWorldMode
-      ? 'Modern architecture'
-      : (availableFilters.find((filter) => filter.value === activeCategory)?.label ?? 'All places');
+    availableFilters.find((filter) => filter.value === activeCategory)?.label ?? 'All places';
+
+  useEffect(() => {
+    if (!walkFilterVisible && activeCategory === 'walk') setActiveCategory(DEFAULT_CATEGORY);
+  }, [activeCategory, walkFilterVisible]);
 
   const searchBlurTimerRef = useRef(0);
   useEffect(() => () => window.clearTimeout(searchBlurTimerRef.current), []);
@@ -617,13 +788,23 @@ function MapScreenContent({
     setGlobalSearchLoading(true);
     setGlobalSearchError(null);
     const timer = window.setTimeout(() => {
-      searchPlaces(q, activeCityId, controller.signal)
+      const bounds = mapRef.current ? getVisibleMapBounds(mapRef.current) : null;
+      const bbox = bounds
+        ? ([bounds.west, bounds.south, bounds.east, bounds.north] as [
+            west: number,
+            south: number,
+            east: number,
+            north: number
+          ])
+        : null;
+      searchPlaces(q, { cityId: activeCityId, bbox, signal: controller.signal })
         .then((result) => {
           if (controller.signal.aborted) return;
           setGlobalSearch({
             status: result.status,
             hits: result.hits,
-            groups: result.groups
+            groups: result.groups,
+            architects: result.architects
           });
           setGlobalSearchLoading(false);
         })
@@ -669,24 +850,9 @@ function MapScreenContent({
     );
   }, [architectAreaBounds, filterArchitectByArea, selectedArchitect]);
   const visibleArchitects = architectCatalog;
-  /** Top search in Architects mode: bureau matches shown above place results. */
-  const architectSearchHits = useMemo(() => {
-    if (!architectsOpen) return [] as ArchitectCollection[];
-    const needle = foldArchitectName(deferredQuery);
-    if (!needle) return [] as ArchitectCollection[];
-    const rank = (name: string) => {
-      const folded = foldArchitectName(name);
-      if (folded.startsWith(needle)) return 0;
-      if (folded.includes(` ${needle}`)) return 1;
-      return folded.includes(needle) ? 2 : -1;
-    };
-    return architectCatalog
-      .map((architect) => ({ architect, score: rank(architect.name) }))
-      .filter((entry) => entry.score >= 0)
-      .sort((a, b) => a.score - b.score || a.architect.name.localeCompare(b.architect.name))
-      .slice(0, 6)
-      .map((entry) => entry.architect);
-  }, [architectCatalog, architectsOpen, deferredQuery]);
+  /** City picker lives in search: empty field → top-10; typing → name/country filter (frontend). */
+  // Live query (not deferred): city chips must tighten as soon as the user types.
+  const searchCityHits = useMemo(() => suggestCities(cities, query), [cities, query]);
   const selectedArchitectProject = useMemo(() => {
     if (!architectProjectKey || !selectedArchitect) return null;
     return selectedArchitect.projects.find((project) => project.key === architectProjectKey) ?? null;
@@ -730,7 +896,11 @@ function MapScreenContent({
     selectedListIndex >= 0 && selectedListIndex < sequencePlaces.length - 1
       ? sequencePlaces[selectedListIndex + 1]!
       : null;
-  const listLabel = isWorldMode
+  const listLabel = bureauFilterActive
+    ? selectedBureaus.length === 1
+      ? selectedBureaus[0]!.name
+      : `${selectedBureaus.length} architects`
+    : isWorldMode
       ? 'Between cities'
       : activeCategoryLabel;
   const listLabelRef = useRef(listLabel);
@@ -744,7 +914,7 @@ function MapScreenContent({
   // City pins only on the global map. Architects over a city guide keeps All place markers;
   // a selected bureau never shows city clusters.
   const showCityPins =
-    !selectedArchitect && isWorldMode && mapZoom < WORLD_CITY_PINS_ZOOM;
+    !bureauFilterActive && !selectedArchitect && isWorldMode && mapZoom < WORLD_CITY_PINS_ZOOM;
   // Architects map always treats markers as All (city guide + bureau projects across categories).
   const mapCategoryFilter: CategoryFilter = architectsOpen ? 'all' : activeCategory;
   const searchOverlayHits = useMemo(() => {
@@ -787,7 +957,7 @@ function MapScreenContent({
       if (!merged.some((item) => item.id === place.id)) merged.push(place);
     }
     const inView =
-      isWorldMode || searchOverlayHits.length || !mapViewportBounds
+      bureauFilterActive || isWorldMode || searchOverlayHits.length || !mapViewportBounds
         ? merged
         : merged.filter((place) => isPlaceInsideBounds(place, mapViewportBounds));
     return selectedPlace && !inView.some((place) => place.id === selectedPlace.id)
@@ -797,6 +967,7 @@ function MapScreenContent({
     activeCategory,
     architectMapHits,
     architectsOpen,
+    bureauFilterActive,
     isWorldMode,
     mapViewportBounds,
     places,
@@ -1303,7 +1474,7 @@ function MapScreenContent({
           setActiveCityId(guide.id);
           localStorage.setItem(CITY_STORAGE_KEY, guide.id);
           setResultBounds(null);
-          setActiveCategory(guide.id === WORLD_CITY_ID ? 'architecture' : 'all');
+          setActiveCategory(DEFAULT_CATEGORY);
         }
         const place = guide.places.find((candidate) => candidate.id === hit.place.id) ?? hit.place;
         applySelection(patchCatalogPlace(place, guide));
@@ -1339,7 +1510,7 @@ function MapScreenContent({
         setActiveCityId(guideId);
         localStorage.setItem(CITY_STORAGE_KEY, guideId);
         setResultBounds(null);
-        setActiveCategory(guideId === WORLD_CITY_ID ? 'architecture' : 'all');
+        setActiveCategory(DEFAULT_CATEGORY);
         // Seed cache so activeCity resolves to this guide while the full list loads.
         setCityCache((current) => {
           if (current[guideId]) return current;
@@ -1421,23 +1592,24 @@ function MapScreenContent({
         setLoadingCityId(null);
         setCityLoadError(null);
         const nextIsWorld = city.id === WORLD_CITY_ID;
-        // Between cities starts with the full /api/world list; bounds apply only with Filter by map area.
+        // Between cities starts with the full /api/between-cities list; bounds apply only with Filter by map area.
         setResultBounds(null);
         setSequence(null);
         setHighlightedPlaceId(listFocusPlace?.id ?? null);
         setScrollToPlaceId(listFocusPlace?.id ?? null);
-        startCityTransition(() => {
+        // Commit guide + selection before the camera move. Deferred transition left selectedPlaceId
+        // (and 360° orbit) alive long enough to keep the map on the old place while the list updated.
+        flushSync(() => {
           setActiveCityId(city.id);
           setSelectedPlaceId(detailPlace?.id ?? null);
-          // A shared card link opens in its own category so All places and Previous / Next make sense.
+          // A shared card link opens in its own category so Previous / Next stay in that list.
+          // Otherwise the guide starts on Modern architecture.
+          const linkedCategory = listFocusPlace?.category ?? detailPlace?.category ?? category ?? DEFAULT_CATEGORY;
+          const guideZoom = mapRef.current?.getZoom() ?? mapZoom;
           setActiveCategory(
-            nextIsWorld
-              ? 'architecture'
-              : listFocusPlace
-                ? listFocusPlace.category
-                : detailPlace
-                  ? detailPlace.category
-                  : (category ?? 'architecture')
+            nextIsWorld && linkedCategory === 'walk' && guideZoom < CITY_ZOOM
+              ? DEFAULT_CATEGORY
+              : linkedCategory
           );
           if (!preserveSearch) {
             // Close search chrome without wiping the input — X / clearGlobalSearch clears the query.
@@ -1447,10 +1619,12 @@ function MapScreenContent({
             setGlobalHighlightedKey(null);
           }
         });
-        if (!mapRef.current || cameraDuration <= 0) return;
-        if (place) focusPlaceCamera(mapRef.current, place, buildings3dRef.current);
-        else if (nextIsWorld) focusWorldCamera(mapRef.current, cameraDuration);
-        else focusCityCamera(mapRef.current, city.center, cameraDuration);
+        const map = mapRef.current;
+        if (!map || cameraDuration <= 0) return;
+        map.stop();
+        if (place) focusPlaceCamera(map, place, buildings3dRef.current);
+        else if (nextIsWorld) focusWorldCamera(map, cameraDuration);
+        else focusCityCamera(map, city.center, cameraDuration);
       };
 
       const cached = cityCacheRef.current[cityId];
@@ -1482,15 +1656,13 @@ function MapScreenContent({
           );
         });
     },
-    [cities, startCityTransition]
+    [cities]
   );
 
   const selectCity = useCallback(
     (cityId: string, replaceHistory = false) => {
-      if (cityId === ARCHITECTS_MODE_ID) {
-        openArchitects();
-        return;
-      }
+      // Architects as a top-level mode is retired; bureau filter comes later.
+      if (cityId === ARCHITECTS_MODE_ID) return;
       if (architectsOpenRef.current) closeArchitects();
       if (globalSearchActiveRef.current) {
         searchReturnCameraRef.current = null;
@@ -1513,7 +1685,7 @@ function MapScreenContent({
       // Keep the search query in the input across city switches.
       showCity(nextCityId, null, 650, true);
     },
-    [cityIds, closeArchitects, fallbackCityId, openArchitects, showCity]
+    [cityIds, closeArchitects, fallbackCityId, showCity]
   );
 
   /** Search hit waiting for its bureau's projects so the project card opens inside Architects. */
@@ -1697,12 +1869,8 @@ function MapScreenContent({
     setMapViewportBounds(bounds);
     if (!bounds || selectedPlaceRef.current) return;
 
-    // Between cities: while the area filter is on, keep list/map in sync with the viewport.
-    if (
-      activeCityIdRef.current === WORLD_CITY_ID &&
-      resultBoundsRef.current &&
-      !architectsOpenRef.current
-    ) {
+    // While Filter by map area is on, keep list/map in sync with the viewport.
+    if (resultBoundsRef.current && !architectsOpenRef.current) {
       setResultBounds(bounds);
     }
 
@@ -1734,9 +1902,8 @@ function MapScreenContent({
     [readLiveMapBounds]
   );
 
-  const setWorldAreaFilter = useCallback(
+  const setAreaFilter = useCallback(
     (enabled: boolean) => {
-      if (activeCityIdRef.current !== WORLD_CITY_ID) return;
       if (!enabled) {
         setResultBounds(null);
         setPreviewPlaceId(null);
@@ -1881,12 +2048,11 @@ function MapScreenContent({
 
     const bounds = getVisibleMapBounds(map);
     if (!bounds) return;
-    const worldFilter =
-      activeCityIdRef.current === WORLD_CITY_ID && Boolean(resultBoundsRef.current) && !architectsOpenRef.current;
+    const areaFilter = Boolean(resultBoundsRef.current) && !architectsOpenRef.current;
     const architectFilter = architectsOpenRef.current && filterArchitectByAreaRef.current;
-    if (!worldFilter && !architectFilter) return;
+    if (!areaFilter && !architectFilter) return;
     setMapViewportBounds(bounds);
-    if (worldFilter) setResultBounds(bounds);
+    if (areaFilter) setResultBounds(bounds);
     if (architectFilter) setArchitectAreaBounds(bounds);
   }, [isMobileSheet, mapReady, sheetLevel]);
 
@@ -2049,12 +2215,16 @@ function MapScreenContent({
   const freezeList =
     previewLoading &&
     (loadingMode === 'list' || loadingMode === 'cities' || (loadingMode === 'all' && !selectedPlaceId));
-  const cityPending = isCityPending || loadingCityId !== null || freezeList;
+  const cityPending = loadingCityId !== null || freezeList || bureauFilterLoading;
   const detailPlace =
     searchReading && globalSelectedHit
       ? globalSelectedHit.place
       : (guidePlace ?? (loadingMode === 'photos' ? (places[0] ?? null) : null));
   const searchDetailCity = searchReading && globalSelectedHit ? globalSelectedHit.city : null;
+  const bureauDetailCity =
+    bureauFilterActive && selectedPlaceId
+      ? (bureauHitByPlaceId.get(selectedPlaceId)?.city ?? null)
+      : null;
 
   return (
     <PreviewLoadingContext.Provider value={previewLoading}>
@@ -2067,6 +2237,7 @@ function MapScreenContent({
         <MapCanvas
           activeCity={activeCity}
           isWorldMode={isWorldMode}
+          mapZoom={mapZoom}
           selectedPlace={selectedPlace}
           selectedPlaceId={selectedPlaceId}
           renderedMapPlaces={renderedMapPlaces}
@@ -2131,6 +2302,7 @@ function MapScreenContent({
                   collapseSearchToGuide();
                   return;
                 }
+                if (document.querySelector('.v2-architects-filter.is-open')) return;
                 if (searchReading || (!selectedPlaceId && !architectProjectKey)) return;
                 if (architectsOpen && architectProjectKey) closeArchitectProject();
                 else closePlace('push', false);
@@ -2151,7 +2323,7 @@ function MapScreenContent({
           className={`v2-map-search-stack${searchPanelOpen || query || searchReading ? ' has-value' : ''}${searchPanelOpen ? ' is-open' : ''}`}>
           <div className={`v2-map-search${searchPanelOpen || query || searchReading ? ' has-value' : ''}`} role="search">
             <label htmlFor="v2-map-search-input" className="v2-visually-hidden">
-              {architectsOpen ? 'Search architects and places by name' : 'Search all places by name'}
+              Search cities and places by name
             </label>
             <Icon name="search" />
             <input
@@ -2163,11 +2335,9 @@ function MapScreenContent({
               onFocus={() => {
                 window.clearTimeout(searchBlurTimerRef.current);
                 setSearchReading(false);
-                // Empty field: keep the sheet where it is. Only reopen the drop if a query is already there.
-                if (query.trim()) {
-                  setSearchPanelOpen(true);
-                  if (isMobileSheet && sheetLevel !== 'peek') changeSheetLevel('peek');
-                }
+                // Focus opens city recommendations even with an empty query.
+                setSearchPanelOpen(true);
+                if (isMobileSheet && sheetLevel !== 'peek') changeSheetLevel('peek');
               }}
               onBlur={() => {
                 if (!isMobileSheet) return;
@@ -2185,13 +2355,9 @@ function MapScreenContent({
                 const trimmed = next.trim();
                 setQuery(next);
                 setSearchReading(false);
-                if (trimmed) {
-                  setSearchPanelOpen(true);
-                  if (isMobileSheet && sheetLevelRef.current !== 'peek') changeSheetLevel('peek');
-                } else {
-                  setSearchPanelOpen(false);
-                  if (isMobileSheet && sheetLevelRef.current === 'peek') changeSheetLevel('half');
-                }
+                // Keep the drop open while typing or empty — empty shows city suggestions.
+                setSearchPanelOpen(true);
+                if (isMobileSheet && sheetLevelRef.current !== 'peek') changeSheetLevel('peek');
                 // Editing the query always returns to live results under the input.
                 if (globalSelectedKey) {
                   setGlobalSelectedKey(null);
@@ -2216,7 +2382,7 @@ function MapScreenContent({
                   }
                 }
               }}
-              placeholder={architectsOpen ? 'Search architects and places' : 'Search all places'}
+              placeholder="Search cities, places, architects"
               autoComplete="off"
               spellCheck={false}
               aria-controls={searchPanelOpen ? 'v2-global-search-panel' : undefined}
@@ -2242,27 +2408,39 @@ function MapScreenContent({
               result={
                 committedSearch && committedSearch.query === query.trim()
                   ? {
-                      status: 'results',
+                      status: 'results' as const,
                       hits: committedSearch.hits,
                       groups: groupHits(
                         committedSearch.hits,
                         activeCityId,
                         isWorldMode ? 'Between cities' : activeCity.name
-                      )
+                      ),
+                      architects: globalSearch.architects
                     }
                   : globalSearch
               }
               selectedHit={null}
               highlightedKey={globalHighlightedKey}
               activeCityId={activeCityId}
-              architectHits={architectSearchHits}
-              onSelectArchitect={pickArchitectFromSearch}
+              cityHits={searchCityHits}
+              onSelectCity={(cityId) => {
+                selectCity(cityId);
+              }}
+              onSelectArchitect={(architect) => {
+                addBureauFilter({
+                  id: architect.id,
+                  name: architect.name,
+                  projectCount: architect.projectCount,
+                  cover: architect.cover
+                });
+                clearGlobalSearch();
+              }}
               onSelect={(hit) =>
                 architectsOpen ? openSearchHitInArchitects(hit) : openSearchHit(hit, browseSearchHits)
               }
               onBack={backToSearchResults}
               onExploreCity={exploreSearchPlaceCity}
-              onOpenArchitect={openArchitectCredit}
+              onOpenArchitect={addArchitectCreditFilter}
               onOpenPhoto={(index) => {
                 if (!globalSelectedHit) return;
                 setLightbox({ place: globalSelectedHit.place, index });
@@ -2284,7 +2462,7 @@ function MapScreenContent({
           ) : null}
         </div>
 
-        {((isWorldMode && !architectsOpen && !selectedPlaceId) ||
+        {((!architectsOpen && !selectedPlaceId) ||
           (architectsOpen && selectedArchitect && !architectProjectKey)) &&
         !cityPending ? (
           <div className="v2-area-search" role="status">
@@ -2296,7 +2474,7 @@ function MapScreenContent({
               aria-pressed={architectsOpen ? filterArchitectByArea : Boolean(resultBounds)}
               onClick={() => {
                 if (architectsOpen) toggleArchitectFilterByArea(!filterArchitectByArea);
-                else setWorldAreaFilter(!resultBounds);
+                else setAreaFilter(!resultBounds);
               }}>
               <span aria-hidden="true">
                 <i />
@@ -2310,7 +2488,9 @@ function MapScreenContent({
           cities={cities}
           activeCity={activeCity}
           isWorldMode={isWorldMode}
-          resultCount={resultPlaces.length}
+          resultCount={
+            bureauFilterActive ? (isWorldMode ? bureauFilterTotal : scopedBureauHits.length) : resultPlaces.length
+          }
           resultsVersion={resultsVersion}
           sequenceLabel={
             architectsOpen && architectProjectKey
@@ -2318,7 +2498,7 @@ function MapScreenContent({
               : (sequence?.label ?? listLabel)
           }
           detailPlace={detailPlace}
-          detailCity={searchDetailCity ?? selectedArchitectProject?.city ?? null}
+          detailCity={searchDetailCity ?? bureauDetailCity ?? selectedArchitectProject?.city ?? null}
           detailBackLabel={searchReading ? 'Back to results' : undefined}
           freezeList={freezeList}
           cityPending={cityPending}
@@ -2327,6 +2507,11 @@ function MapScreenContent({
           search={placeSearch}
           availableFilters={availableFilters}
           activeCategory={activeCategory}
+          featuredBureaus={featuredBureaus}
+          selectedBureaus={selectedBureaus}
+          featuredBureausLoading={featuredBureausLoading}
+          featuredBureausError={featuredBureausError}
+          bureauFilterError={bureauFilterError}
           query=""
           searchResultsQuery={
             detailPlace && architectProjectKey
@@ -2355,6 +2540,13 @@ function MapScreenContent({
             else clearSelection();
           }}
           onChangeCategory={changeCategory}
+          onToggleBureau={toggleBureauFilter}
+          onSelectAllBureaus={selectAllFeaturedBureaus}
+          onClearBureaus={clearBureauFilters}
+          searchPanelOpen={searchPanelOpen}
+          onArchitectsFilterOpen={() => {
+            if (searchPanelOpen) collapseSearchToGuide();
+          }}
           onExitSearchResults={clearGlobalSearch}
           onOpenPhoto={(index) => {
             const place =
@@ -2375,7 +2567,7 @@ function MapScreenContent({
                 ? exploreArchitectPlaceCity
                 : undefined
           }
-          onOpenArchitect={openArchitectCredit}
+          onOpenArchitect={addArchitectCreditFilter}
           architectsMode={architectsOpen}
           architects={visibleArchitects}
           architectQuery={architectQuery}

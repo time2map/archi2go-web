@@ -22,6 +22,7 @@ import {
   BUILDINGS_3D_MIN_ZOOM,
   CITY_ENTER_FROM_WORLD_ZOOM,
   POI_LABELS_MIN_ZOOM,
+  WORLD_GEOMETRY_MIN_ZOOM,
   WORLD_ENTER_ZOOM,
   type CategoryFilter,
   type MapViewportBounds,
@@ -79,6 +80,7 @@ function syncBasemapLabels(map: MapboxMap, worldMode: boolean) {
 export function MapCanvas({
   activeCity,
   isWorldMode,
+  mapZoom,
   selectedPlace,
   selectedPlaceId,
   renderedMapPlaces,
@@ -113,6 +115,7 @@ export function MapCanvas({
 }: {
   activeCity: CuratedCity;
   isWorldMode: boolean;
+  mapZoom: number;
   selectedPlace: CuratedPlace | null;
   selectedPlaceId: string | null;
   renderedMapPlaces: CuratedPlace[];
@@ -240,9 +243,14 @@ export function MapCanvas({
     }, 400);
   }, [stopOrbit]);
 
+  const selectedHasGeometry = Boolean(selectedPlace && placeHasMapGeometry(selectedPlace));
+  /** Lines/polygons: fit the shape only — orbit reads poorly over long walk extents. */
+  const canOrbitSelected = Boolean(selectedPlaceId && buildings3d && !selectedHasGeometry);
+
   const startOrbit = useCallback(() => {
     const map = mapRef.current;
     if (!map || !selectedPlaceId || !buildings3d) return;
+    if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
     orbitPreparingRef.current = false;
     setOrbitPreparing(false);
     orbitCancelRef.current?.();
@@ -255,12 +263,13 @@ export function MapCanvas({
       setIsOrbiting(false);
       onViewportBounds(readViewportBounds(map));
     });
-  }, [buildings3d, mapRef, onViewportBounds, readViewportBounds, selectedPlaceId]);
+  }, [buildings3d, mapRef, onViewportBounds, readViewportBounds, selectedPlace, selectedPlaceId]);
 
   /** Manual 360 control: reframe the selected place first (user may have panned away), then orbit. */
   const resumeOrbit = useCallback(() => {
     const map = mapRef.current;
     if (!map || !selectedPlace || !buildings3d) return;
+    if (placeHasMapGeometry(selectedPlace)) return;
     stopOrbit();
     map.stop();
     const prepareGen = orbitPrepareGenRef.current + 1;
@@ -310,16 +319,16 @@ export function MapCanvas({
   }, [buildings3d, stopOrbit]);
 
   // Auto-orbit only when the selected place changes (with 3D already on), not on the 3D toggle.
+  // Skip places with line/polygon geometry — orbit over walk shapes is noise.
   useEffect(() => {
     stopOrbit();
     const map = mapRef.current;
     if (!mapLoaded || !map || !selectedPlaceId || !buildings3dRef.current) return;
+    if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const startWhenSettled = () => {
       if (orbitingRef.current) return;
-      // Large walk extents can finish fitBounds without tilt — force the 3D pose, then orbit.
-      // Orbit also runs below the buildings zoom so neighbouring pins clear off the geometry.
       if (map.getPitch() < 20) {
         map.easeTo({
           pitch: PLACE_3D_PITCH,
@@ -341,14 +350,14 @@ export function MapCanvas({
       map.off('moveend', startWhenSettled);
       stopOrbit();
     };
-  }, [buildings3dRef, mapLoaded, mapRef, selectedPlaceId, startOrbit, stopOrbit]);
+  }, [buildings3dRef, mapLoaded, mapRef, selectedPlace, selectedPlaceId, startOrbit, stopOrbit]);
   // List hover can promote a dot to a photo pin; map hover keeps the marker and floats the card above it.
   const isDotPlace = (placeId: string) =>
     placeId !== selectedPlaceId &&
     !photoPlaceIds.has(placeId) &&
     !(highlightedPlaceId === placeId && previewPlaceId !== placeId);
-  // Between cities overview hides walk shapes; Architects passes activeCategory "all" so bureau/city shapes stay.
-  const suppressWalkGeometry = isWorldMode && activeCategory !== 'all';
+  // In Between cities, keep walk markers in All but reveal their detailed shape only at a readable scale.
+  const suppressWalkGeometry = isWorldMode && mapZoom < WORLD_GEOMETRY_MIN_ZOOM;
   const geometryPlaces = useMemo(
     () =>
       renderedMapPlaces.filter((place) => placeShowsMapGeometry(place, activeCategory, suppressWalkGeometry)),
@@ -580,7 +589,7 @@ export function MapCanvas({
             active={effectiveBuildings3d}
             onToggle={onToggleBuildings3d}
           />
-          {selectedPlaceId && buildings3d ? (
+          {canOrbitSelected ? (
             <OrbitControl
               active={isOrbiting}
               busy={orbitPreparing}
@@ -597,7 +606,7 @@ export function MapCanvas({
             mapRef={mapRef}
             places={geometryPlaces}
             selectedPlaceId={selectedPlaceId}
-            selectedHasGeometry={Boolean(selectedPlace && placeHasMapGeometry(selectedPlace))}
+            selectedHasGeometry={selectedHasGeometry}
             highlightedPlaceId={highlightedPlaceId || previewPlaceId}
             hoverBridgeRef={geometryHoverBridgeRef}
             onSelectPlace={onSelectPlace}

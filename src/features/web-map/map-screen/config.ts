@@ -15,6 +15,8 @@ export const CITY_ENTER_FROM_WORLD_ZOOM = 10.5;
 export const CITY_ENTER_FROM_WORLD_RADIUS_KM = 40;
 /** In Between cities below this zoom, city photo pins sit alongside intercity place markers. */
 export const WORLD_CITY_PINS_ZOOM = 8;
+/** Between cities: walk lines/areas stay hidden until their shape is readable. */
+export const WORLD_GEOMETRY_MIN_ZOOM = 12;
 export const PLACE_ZOOM = 13.9;
 /** Below this zoom, focusing a place jumps instead of flying (avoids long tile-loading arcs). */
 export const PLACE_CAMERA_ANIMATE_MIN_ZOOM = 10;
@@ -50,8 +52,11 @@ export const SHORTCUT_MODIFIER =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 export const CITY_STORAGE_KEY = 'archi2go-city-v2';
 export const TIME2MAP_URL = 'https://time2map.com/';
+export const ARCHI2GO_ABOUT_URL = 'https://time2map.com/lab/archi2go';
 
 export type CategoryFilter = 'all' | PlaceCategory;
+/** Category filter on first load and whenever the guide resets the list. */
+export const DEFAULT_CATEGORY: CategoryFilter = 'architecture';
 export type MapViewportBounds = { west: number; south: number; east: number; north: number };
 export type SheetLevel = 'peek' | 'half' | 'full';
 export type SheetHeights = Record<SheetLevel, number>;

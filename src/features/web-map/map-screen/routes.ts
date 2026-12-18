@@ -1,7 +1,8 @@
+import { normalizeGuideId, WORLD_CITY_ID_LEGACY } from '../data/adapt';
 import { CITY_STORAGE_KEY } from './config';
 
 export function cityPath(cityId: string) {
-  return `/${cityId}`;
+  return `/${normalizeGuideId(cityId)}`;
 }
 
 export function placePath(cityId: string, placeId: string) {
@@ -36,17 +37,27 @@ export function withArchitectsQuery(path: string, session: ArchitectsRoute): str
   return `${url.pathname}${search ? `?${search}` : ''}${url.hash}`;
 }
 
+function resolveGuideId(raw: string | null, cityIds: readonly string[]) {
+  if (!raw) return null;
+  const normalized = normalizeGuideId(raw);
+  if (cityIds.includes(normalized) || raw === WORLD_CITY_ID_LEGACY) return normalized;
+  if (cityIds.includes(raw)) return raw;
+  return null;
+}
+
 /** The city the URL or the last visit points at, before the city list is known. */
 export function requestedCityId() {
-  return window.location.pathname.split('/').filter(Boolean)[0] ?? localStorage.getItem(CITY_STORAGE_KEY);
+  const raw =
+    window.location.pathname.split('/').filter(Boolean)[0] ?? localStorage.getItem(CITY_STORAGE_KEY);
+  return raw ? normalizeGuideId(raw) : null;
 }
 
 /** The place id is not checked here: it needs the city's places, which may still be loading. */
 export function parseRoute(cityIds: readonly string[], fallbackCityId: string) {
   const segments = window.location.pathname.split('/').filter(Boolean);
-  const routeCityId = segments[0] && cityIds.includes(segments[0]) ? segments[0] : null;
-  const savedCityId = localStorage.getItem(CITY_STORAGE_KEY);
-  const cityId = routeCityId ?? (savedCityId && cityIds.includes(savedCityId) ? savedCityId : fallbackCityId);
+  const routeCityId = resolveGuideId(segments[0] ?? null, cityIds);
+  const savedCityId = resolveGuideId(localStorage.getItem(CITY_STORAGE_KEY), cityIds);
+  const cityId = routeCityId ?? savedCityId ?? fallbackCityId;
   return {
     cityId,
     placeId: routeCityId ? (segments[1] ?? null) : null,

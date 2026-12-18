@@ -11,9 +11,10 @@ import {
 import { Archi2goLogo } from '../Archi2goLogo';
 import { Time2mapMark } from '../Time2mapMark';
 import { WORLD_CITY_ID } from '../data/adapt';
+import type { ArchitectSummary } from '../data/cityData';
 import type { CitySummary, CuratedCity, CuratedPlace } from '../places';
 import { AppMenu } from './AppMenu';
-import { CitySelect } from './CitySelect';
+import { ArchitectsFilter } from './ArchitectsFilter';
 import {
   FILTERS,
   type CategoryFilter,
@@ -29,7 +30,6 @@ import { Icon, PlaceListSkeleton } from './ui';
 import type { MobileSheetApi } from './useMobileSheet';
 
 export function PlacesSidebar({
-  cities,
   activeCity,
   isWorldMode,
   resultCount,
@@ -40,11 +40,16 @@ export function PlacesSidebar({
   detailBackLabel,
   freezeList,
   cityPending,
-  previewLoading,
-  loadingMode,
+  previewLoading: _previewLoading,
+  loadingMode: _loadingMode,
   search,
   availableFilters,
   activeCategory,
+  featuredBureaus,
+  selectedBureaus,
+  featuredBureausLoading,
+  featuredBureausError,
+  bureauFilterError,
   query,
   searchResultsQuery = null,
   highlightedPlaceId,
@@ -52,7 +57,6 @@ export function PlacesSidebar({
   isMobileSheet,
   sheetLevel,
   sheet,
-  onSelectCity,
   onSelectPlace,
   previousPlace,
   nextPlace,
@@ -61,6 +65,11 @@ export function PlacesSidebar({
   onNavigatePlace,
   onClearSelection,
   onChangeCategory,
+  onToggleBureau,
+  onSelectAllBureaus,
+  onClearBureaus,
+  onArchitectsFilterOpen,
+  searchPanelOpen = false,
   onExitSearchResults,
   onOpenPhoto,
   onOpenAbout,
@@ -88,7 +97,8 @@ export function PlacesSidebar({
   scrollToPlaceId = null,
   onScrollToPlaceDone
 }: {
-  cities: CitySummary[];
+  /** @deprecated City switch moved to map search; kept optional for call-site compatibility. */
+  cities?: CitySummary[];
   activeCity: CuratedCity;
   isWorldMode: boolean;
   resultCount: number;
@@ -100,11 +110,16 @@ export function PlacesSidebar({
   detailBackLabel?: string;
   freezeList: boolean;
   cityPending: boolean;
-  previewLoading: boolean;
-  loadingMode: 'cities' | 'photos' | 'list' | 'all' | 'off';
+  previewLoading?: boolean;
+  loadingMode?: 'cities' | 'photos' | 'list' | 'all' | 'off';
   search: PlaceSearchResult;
   availableFilters: typeof FILTERS;
   activeCategory: CategoryFilter;
+  featuredBureaus: ArchitectSummary[];
+  selectedBureaus: ArchitectSummary[];
+  featuredBureausLoading: boolean;
+  featuredBureausError: string | null;
+  bureauFilterError: string | null;
   query: string;
   /** Non-null when the left rail shows committed global-search results. */
   searchResultsQuery?: string | null;
@@ -113,7 +128,7 @@ export function PlacesSidebar({
   isMobileSheet: boolean;
   sheetLevel: SheetLevel;
   sheet: MobileSheetApi;
-  onSelectCity: (cityId: string) => void;
+  onSelectCity?: (cityId: string) => void;
   onSelectPlace: (place: CuratedPlace) => void;
   previousPlace: CuratedPlace | null;
   nextPlace: CuratedPlace | null;
@@ -122,6 +137,12 @@ export function PlacesSidebar({
   onNavigatePlace: (place: CuratedPlace) => void;
   onClearSelection: (replaceHistory?: boolean) => void;
   onChangeCategory: (category: CategoryFilter) => void;
+  onToggleBureau: (bureau: ArchitectSummary) => void;
+  onSelectAllBureaus: () => void;
+  onClearBureaus: () => void;
+  /** Search drop is open, so the architects drop must close. */
+  searchPanelOpen?: boolean;
+  onArchitectsFilterOpen?: () => void;
   onExitSearchResults?: () => void;
   onOpenPhoto: (index: number) => void;
   onOpenAbout: () => void;
@@ -360,21 +381,18 @@ export function PlacesSidebar({
           <header className="v2-sidebar-header">
             <div className="v2-brand">
               <Archi2goLogo />
-              <span className="v2-edition">{architectsMode ? 'Architects' : 'City guide'}</span>
+              <span className="v2-edition">{architectsMode ? 'Architects' : isWorldMode ? 'Between cities' : 'City guide'}</span>
             </div>
 
-            <CitySelect
-              cities={cities}
-              city={activeCity}
-              architectsMode={architectsMode}
-              pending={cityPending && !architectsMode}
-              onSelect={onSelectCity}
-              onOpen={() => {
-                if (isMobileSheet && sheetLevel === 'peek') sheet.changeSheetLevel('half');
-              }}
-              forceOpen={loadingMode === 'cities'}
-              forceLoading={previewLoading && !architectsMode}
-            />
+            {/* City switch lives in the map search drop — header only shows current context. */}
+            <div className="v2-guide-context" aria-live="polite">
+              <strong>{architectsMode ? 'Architects' : isWorldMode ? 'Between cities' : activeCity.name}</strong>
+              {!architectsMode && !isWorldMode && activeCity.country ? (
+                <small>{activeCity.country}</small>
+              ) : !architectsMode && isWorldMode ? (
+                <small>Architecture outside city guides</small>
+              ) : null}
+            </div>
 
             <AppMenu
               onOpen={() => {
@@ -388,7 +406,7 @@ export function PlacesSidebar({
               {architectsMode
                 ? 'Architects'
                 : isWorldMode
-                  ? 'Modern architecture between cities'
+                  ? 'Architecture between cities'
                   : `${activeCity.name} places`}
             </h1>
 
@@ -406,67 +424,79 @@ export function PlacesSidebar({
                     </button>
                   ) : null}
                 </div>
-              ) : isWorldMode ? (
-                <div className="v2-between-heading">
-                  <span>Modern architecture</span>
-                </div>
               ) : (
-                <div
-                  ref={filterBarRef}
-                  className="v2-filter-bar"
-                  style={
-                    rule
-                      ? ({ '--rule-x': `${rule.x}px`, '--rule-scale': rule.scale } as CSSProperties)
-                      : undefined
-                  }>
-                  <div className="v2-filter-stage">
-                    <div className="v2-filters" role="group" aria-label="Filter places by category">
-                      {availableFilters.map((filter) => (
-                        <button
-                          key={filter.value}
-                          className={activeCategory === filter.value ? 'is-active' : ''}
-                          type="button"
-                          onClick={() => {
-                            onChangeCategory(filter.value);
-                            if (resultsRef.current) resultsRef.current.scrollTop = 0;
-                          }}
-                          aria-pressed={activeCategory === filter.value}>
-                          {filter.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div ref={categoryInfoRef} className="v2-category-info">
-                    <button
-                      type="button"
-                      className="v2-category-info-trigger"
-                      onClick={() => setCategoryInfoOpen((current) => !current)}
-                      aria-label="About place categories"
-                      aria-expanded={categoryInfoOpen}
-                      aria-describedby={categoryInfoOpen ? 'v2-category-info-tooltip' : undefined}>
-                      <Icon name="info" />
-                    </button>
-                    {categoryInfoOpen ? (
-                      <div id="v2-category-info-tooltip" className="v2-category-info-tooltip" role="tooltip">
-                        <strong>About categories</strong>
-                        <dl>
-                          {FILTERS.map((filter) => (
-                            <div key={filter.value}>
-                              <dt>{filter.label}</dt>
-                              <dd>{filter.description}</dd>
-                            </div>
-                          ))}
-                        </dl>
+                <>
+                  <div
+                    ref={filterBarRef}
+                    className="v2-filter-bar"
+                    style={
+                      rule
+                        ? ({ '--rule-x': `${rule.x}px`, '--rule-scale': rule.scale } as CSSProperties)
+                        : undefined
+                    }>
+                    <div className="v2-filter-stage">
+                      <div className="v2-filters" role="group" aria-label="Filter places by category">
+                        {availableFilters.map((filter) => (
+                          <button
+                            key={filter.value}
+                            className={activeCategory === filter.value ? 'is-active' : ''}
+                            type="button"
+                            onClick={() => {
+                              onChangeCategory(filter.value);
+                              if (resultsRef.current) resultsRef.current.scrollTop = 0;
+                            }}
+                            aria-pressed={activeCategory === filter.value}>
+                            {filter.label}
+                          </button>
+                        ))}
                       </div>
-                    ) : null}
-                  </div>
+                    </div>
 
-                  <span
-                    className={`v2-filter-rule${rule ? '' : ' is-unmarked'}`}
-                    aria-hidden="true"
+                    <div ref={categoryInfoRef} className="v2-category-info">
+                      <button
+                        type="button"
+                        className="v2-category-info-trigger"
+                        onClick={() => setCategoryInfoOpen((current) => !current)}
+                        aria-label="About place categories"
+                        aria-expanded={categoryInfoOpen}
+                        aria-describedby={categoryInfoOpen ? 'v2-category-info-tooltip' : undefined}>
+                        <Icon name="info" />
+                      </button>
+                      {categoryInfoOpen ? (
+                        <div id="v2-category-info-tooltip" className="v2-category-info-tooltip" role="tooltip">
+                          <strong>About categories</strong>
+                          <dl>
+                            {FILTERS.map((filter) => (
+                              <div key={filter.value}>
+                                <dt>{filter.label}</dt>
+                                <dd>{filter.description}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <span
+                      className={`v2-filter-rule${rule ? '' : ' is-unmarked'}`}
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <ArchitectsFilter
+                    featured={featuredBureaus}
+                    selected={selectedBureaus}
+                    loading={featuredBureausLoading}
+                    error={featuredBureausError}
+                    onToggle={onToggleBureau}
+                    onSelectAll={onSelectAllBureaus}
+                    onClear={onClearBureaus}
+                    dismissed={searchPanelOpen}
+                    onOpen={() => {
+                      onArchitectsFilterOpen?.();
+                      if (isMobileSheet && sheetLevel !== 'full') sheet.changeSheetLevel('full');
+                    }}
                   />
-                </div>
+                </>
               )
             ) : null}
           </header>
@@ -500,25 +530,47 @@ export function PlacesSidebar({
               }}>
               {cityPending ? (
                 <PlaceListSkeleton />
+              ) : bureauFilterError ? (
+                <div className="v2-empty">
+                  <strong>Couldn’t load architect projects</strong>
+                  <span>{bureauFilterError}</span>
+                  <button type="button" onClick={onClearBureaus}>
+                    Clear architect filter
+                  </button>
+                </div>
               ) : search.places.length === 0 ? (
                 <div className="v2-empty">
                   <strong>
-                    {isWorldMode
-                      ? 'No architecture in this area'
+                    {selectedBureaus.length
+                      ? 'No projects for this architect filter'
                       : activeCategory !== 'all'
                         ? 'No places in this category'
-                        : 'No places yet'}
+                        : isWorldMode
+                          ? 'No places in this area'
+                          : 'No places yet'}
                   </strong>
                   <span>
-                    {isWorldMode
-                      ? 'Turn off Filter by map area, or pan to another region.'
-                      : activeCategory !== 'all'
-                        ? `There are no ${categoryLabel.toLowerCase()} places in ${activeCity.name} yet.`
-                        : 'This guide has no places to show.'}
+                    {selectedBureaus.length
+                      ? resultCount === 0 && activeCategory !== 'all'
+                        ? `No ${categoryLabel.toLowerCase()} projects match the selected ${
+                            selectedBureaus.length === 1 ? 'architect' : 'architects'
+                          }. Try All or clear the architect filter.`
+                        : 'Try another architect, or turn off Filter by map area.'
+                      : isWorldMode
+                        ? activeCategory !== 'all'
+                          ? `No ${categoryLabel.toLowerCase()} places here. Try All, or turn off Filter by map area.`
+                          : 'Turn off Filter by map area, or pan to another region.'
+                        : activeCategory !== 'all'
+                          ? `There are no ${categoryLabel.toLowerCase()} places in ${activeCity.name} yet.`
+                          : 'This guide has no places to show.'}
                   </span>
-                  {!isWorldMode && activeCategory !== 'all' ? (
+                  {activeCategory !== 'all' ? (
                     <button type="button" onClick={() => onChangeCategory('all')}>
                       Show all places
+                    </button>
+                  ) : selectedBureaus.length ? (
+                    <button type="button" onClick={onClearBureaus}>
+                      Clear architect filter
                     </button>
                   ) : null}
                 </div>

@@ -52,8 +52,9 @@ export function PlaceCard({
   const goTo = useCallback(
     (next: number) => {
       const track = trackRef.current;
-      if (!track) return;
-      const target = Math.min(count - 1, Math.max(0, next));
+      if (!track || count <= 0) return;
+      // Loop past the ends so next/prev never disable.
+      const target = ((next % count) + count) % count;
       targetRef.current = target;
       settleAtRef.current = Date.now() + SCROLL_SETTLE_MS;
       setIndex(target);
@@ -93,34 +94,26 @@ export function PlaceCard({
     goTo(targetRef.current + (event.key === 'ArrowRight' ? 1 : -1));
   };
 
-  // Arrows stay mounted at both ends (dimmed, not removed). A button that vanishes under the cursor
+  // Arrows stay mounted at both ends. A button that vanishes under the cursor
   // sends the next click through to the photo, which opens the place.
-  const arrow = (direction: 'prev' | 'next') => {
-    const atEdge = direction === 'prev' ? index <= 0 : index >= count - 1;
-    return (
-      <button
-        className={`v2-place-nav is-${direction}`}
-        type="button"
-        tabIndex={-1}
-        aria-label={`${direction === 'prev' ? 'Previous' : 'Next'} photo of ${place.title}`}
-        aria-disabled={atEdge}
-        onPointerDown={(event) => {
-          event.stopPropagation();
-          strayUntilRef.current = Date.now() + STRAY_CLICK_MS;
-        }}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (atEdge) {
-            strayUntilRef.current = Date.now() + STRAY_CLICK_MS;
-            return;
-          }
-          step(direction === 'prev' ? -1 : 1);
-        }}
-        onDoubleClick={(event) => event.stopPropagation()}>
-        <Icon name={direction === 'prev' ? 'chevron-left' : 'chevron-right'} />
-      </button>
-    );
-  };
+  const arrow = (direction: 'prev' | 'next') => (
+    <button
+      className={`v2-place-nav is-${direction}`}
+      type="button"
+      tabIndex={-1}
+      aria-label={`${direction === 'prev' ? 'Previous' : 'Next'} photo of ${place.title}`}
+      onPointerDown={(event) => {
+        event.stopPropagation();
+        strayUntilRef.current = Date.now() + STRAY_CLICK_MS;
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        step(direction === 'prev' ? -1 : 1);
+      }}
+      onDoubleClick={(event) => event.stopPropagation()}>
+      <Icon name={direction === 'prev' ? 'chevron-left' : 'chevron-right'} />
+    </button>
+  );
 
   const photoFallback = (
     <span className="v2-place-photo-fallback" aria-hidden="true">

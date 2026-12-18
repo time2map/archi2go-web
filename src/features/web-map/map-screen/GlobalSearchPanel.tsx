@@ -7,9 +7,8 @@ import {
   type PointerEvent as ReactPointerEvent
 } from 'react';
 import { WORLD_CITY_ID } from '../data/cityData';
-import { CATEGORY_META, placeArchitectCredits, placeByline } from '../places';
-import type { ArchitectCollection } from './architectFixtures';
-import type { GlobalPlaceHit, GlobalPlaceSearchResult } from './globalPlaceSearch';
+import { CATEGORY_META, placeArchitectCredits, placeByline, type CitySummary } from '../places';
+import type { GlobalPlaceHit, GlobalPlaceSearchResult, GlobalSearchArchitect } from './globalPlaceSearch';
 import { googleMapsUrl, listPhotoUrl, uniqueSources } from './photoUtils';
 import { Icon, PhotoCredit, SearchResultsSkeleton, V2Image } from './ui';
 
@@ -69,11 +68,17 @@ function ArchitectResultRow({
   architect,
   onSelect
 }: {
-  architect: ArchitectCollection;
+  architect: GlobalSearchArchitect;
   onSelect: () => void;
 }) {
   const photo = architect.cover;
   const count = architect.projectCount;
+  const local =
+    architect.viewportProjectCount > 0
+      ? `${architect.viewportProjectCount} nearby`
+      : architect.cityProjectCount > 0
+        ? `${architect.cityProjectCount} in this guide`
+        : null;
   return (
     <article className="v2-search-row is-architect">
       <button type="button" onClick={onSelect}>
@@ -84,7 +89,43 @@ function ArchitectResultRow({
           <strong>{architect.name}</strong>
           <span>
             {count} {count === 1 ? 'project' : 'projects'}
+            {local ? ` · ${local}` : ''}
           </span>
+        </span>
+        <Icon name="chevron-right" />
+      </button>
+    </article>
+  );
+}
+
+function CityResultRow({
+  city,
+  active,
+  onSelect
+}: {
+  city: CitySummary;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const count = city.placeCount;
+  return (
+    <article className={`v2-search-row is-city${active ? ' is-active' : ''}`}>
+      <button type="button" onClick={onSelect}>
+        <span className="v2-search-row-thumb" style={{ backgroundColor: city.art }}>
+          {city.cover?.thumb ? (
+            <V2Image src={city.cover.thumb} alt="" />
+          ) : (
+            <b aria-hidden="true">{city.name.charAt(0)}</b>
+          )}
+        </span>
+        <span className="v2-search-row-copy">
+          <strong>{city.name}</strong>
+          <span>{city.country}</span>
+          {count > 0 ? (
+            <small>
+              {count} {count === 1 ? 'place' : 'places'}
+            </small>
+          ) : null}
         </span>
         <Icon name="chevron-right" />
       </button>
@@ -142,7 +183,8 @@ function CompactPlaceCard({
 
   const stepPhoto = useCallback(
     (delta: number) => {
-      setPhotoIndex((current) => Math.min(photoCount - 1, Math.max(0, current + delta)));
+      if (photoCount <= 0) return;
+      setPhotoIndex((current) => ((current + delta) % photoCount + photoCount) % photoCount);
     },
     [photoCount]
   );
@@ -215,8 +257,7 @@ function CompactPlaceCard({
                 }
                 if (drag.axis !== 'x') return;
                 suppressClickRef.current = true;
-                const atEdge = (photoIndex === 0 && dx > 0) || (photoIndex === photoCount - 1 && dx < 0);
-                setDragOffset(atEdge ? dx / 3 : dx);
+                setDragOffset(dx);
               }}
               onPointerUp={(event: ReactPointerEvent<HTMLDivElement>) => {
                 const drag = dragRef.current;
@@ -226,8 +267,8 @@ function CompactPlaceCard({
                 const width = viewportRef.current?.clientWidth ?? 1;
                 const dx = event.clientX - drag.startX;
                 const threshold = Math.min(width * 0.18, 70);
-                if (dx < -threshold && photoIndex < photoCount - 1) stepPhoto(1);
-                else if (dx > threshold && photoIndex > 0) stepPhoto(-1);
+                if (dx < -threshold) stepPhoto(1);
+                else if (dx > threshold) stepPhoto(-1);
                 setDragOffset(0);
               }}
               onPointerCancel={() => {
@@ -263,24 +304,20 @@ function CompactPlaceCard({
                 ))}
               </div>
             </div>
-            {photoIndex > 0 ? (
-              <button
-                className="v2-detail-nav is-prev"
-                type="button"
-                onClick={() => stepPhoto(-1)}
-                aria-label="Previous photo">
-                <Icon name="chevron-left" />
-              </button>
-            ) : null}
-            {photoIndex < photoCount - 1 ? (
-              <button
-                className="v2-detail-nav is-next"
-                type="button"
-                onClick={() => stepPhoto(1)}
-                aria-label="Next photo">
-                <Icon name="chevron-right" />
-              </button>
-            ) : null}
+            <button
+              className="v2-detail-nav is-prev"
+              type="button"
+              onClick={() => stepPhoto(-1)}
+              aria-label="Previous photo">
+              <Icon name="chevron-left" />
+            </button>
+            <button
+              className="v2-detail-nav is-next"
+              type="button"
+              onClick={() => stepPhoto(1)}
+              aria-label="Next photo">
+              <Icon name="chevron-right" />
+            </button>
             <div className="v2-detail-photo-count" aria-live="polite">
               {photoIndex + 1} / {photoCount}
             </div>
@@ -441,7 +478,8 @@ export function GlobalSearchPanel({
   activeCityId,
   cardBackLabel,
   cardCloseOnly = false,
-  architectHits = [],
+  cityHits = [],
+  onSelectCity,
   onSelectArchitect,
   onSelect,
   onBack,
@@ -463,9 +501,11 @@ export function GlobalSearchPanel({
   cardBackLabel?: string;
   /** Map-pin card: show close on the right instead of Back. */
   cardCloseOnly?: boolean;
-  /** Architects mode only: bureau matches listed above places. */
-  architectHits?: ArchitectCollection[];
-  onSelectArchitect?: (architect: ArchitectCollection) => void;
+  /** City recommendations / matches (frontend), shown above place hits. */
+  cityHits?: CitySummary[];
+  onSelectCity?: (cityId: string) => void;
+  /** Open a bureau from search (`GET /api/architects/{id}`). */
+  onSelectArchitect?: (architect: GlobalSearchArchitect) => void;
   onSelect: (hit: GlobalPlaceHit) => void;
   onBack: () => void;
   onExploreCity: () => void;
@@ -503,20 +543,25 @@ export function GlobalSearchPanel({
   }
 
   const hits = result.hits;
+  const architectHits = result.architects;
   const groups = result.groups.length
     ? result.groups
     : hits.length
       ? [{ kind: 'cities' as const, label: 'All locations', hits }]
       : [];
   const shownQuery = query.length > 44 ? `${query.slice(0, 44)}…` : query;
+  const showCities = Boolean(onSelectCity && cityHits.length);
   const showArchitects = Boolean(onSelectArchitect && architectHits.length);
-  const isEmpty = Boolean(query) && !loading && !error && !hits.length && !showArchitects;
+  const showPlaces = Boolean(hits.length);
+  const hasAny = showCities || showArchitects || showPlaces;
+  const isEmpty = Boolean(query) && !loading && !error && !hasAny;
   const statusNote =
-    !query || loading || !hits.length
+    !query || loading || !(hits.length || architectHits.length)
       ? null
       : result.status === 'similar'
         ? `No exact match for “${shownQuery}” — showing close results`
         : null;
+  const citiesLabel = query ? 'Cities' : 'Suggested cities';
 
   return (
     <aside
@@ -535,9 +580,9 @@ export function GlobalSearchPanel({
           const active = document.activeElement;
           if (active instanceof HTMLElement && active.id === 'v2-map-search-input') active.blur();
         }}>
-        {loading && !hits.length && !showArchitects ? (
+        {loading && !hasAny ? (
           <SearchResultsSkeleton />
-        ) : error && !showArchitects ? (
+        ) : error && !hasAny ? (
           <div className="v2-search-overlay-empty" role="status">
             <strong>Search is unavailable</strong>
             <span>{error}</span>
@@ -547,13 +592,26 @@ export function GlobalSearchPanel({
           </div>
         ) : isEmpty ? (
           <div className="v2-search-overlay-empty" role="status">
-            <strong>
-              {onSelectArchitect ? 'No architects or places match' : 'No places match'} “{shownQuery}”
-            </strong>
-            <span>Try another spelling, architect, or city name.</span>
+            <strong>No cities, places, or architects match “{shownQuery}”</strong>
+            <span>Try another spelling or city name.</span>
           </div>
         ) : (
           <>
+            {showCities ? (
+              <section className="v2-search-overlay-group">
+                <h2>{citiesLabel}</h2>
+                <div>
+                  {cityHits.map((city) => (
+                    <CityResultRow
+                      key={city.id}
+                      city={city}
+                      active={city.id === activeCityId}
+                      onSelect={() => onSelectCity?.(city.id)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ) : null}
             {showArchitects ? (
               <section className="v2-search-overlay-group">
                 <h2>Architects</h2>
@@ -569,7 +627,7 @@ export function GlobalSearchPanel({
               </section>
             ) : null}
             {statusNote && hits.length ? <div className="v2-search-overlay-note">{statusNote}</div> : null}
-            {loading && !hits.length ? <SearchResultsSkeleton /> : null}
+            {loading && query && !hits.length ? <SearchResultsSkeleton /> : null}
             {groups.map((group) => (
               <section key={group.kind} className="v2-search-overlay-group">
                 <h2>{group.label}</h2>

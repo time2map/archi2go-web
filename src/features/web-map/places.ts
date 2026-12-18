@@ -68,13 +68,13 @@ export function placeHasMapGeometry(place: CuratedPlace): boolean {
   return Boolean(place.geometry && place.geometryKind && place.geometryKind !== 'point');
 }
 
-/** Lines/polygons only in city Walk + All — not Architecture, Tourism, or Between cities. */
+/** Lines/polygons only in Walk + All when geometry is enabled for the current map scale. */
 export function placeShowsMapGeometry(
   place: CuratedPlace,
   categoryFilter: 'all' | PlaceCategory,
-  worldMode: boolean
+  suppressGeometry: boolean
 ): boolean {
-  if (worldMode) return false;
+  if (suppressGeometry) return false;
   if (categoryFilter !== 'all' && categoryFilter !== 'walk') return false;
   if (place.category !== 'walk') return false;
   return placeHasMapGeometry(place);

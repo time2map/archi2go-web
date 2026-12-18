@@ -5,9 +5,8 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react';
-import { Archi2goLogo } from '../Archi2goLogo';
 import { Time2mapMark } from '../Time2mapMark';
-import { CONTACT_EMAIL, CONTACT_FORM_ENDPOINT, TIME2MAP_URL } from './config';
+import { ARCHI2GO_ABOUT_URL, CONTACT_EMAIL, CONTACT_FORM_ENDPOINT, TIME2MAP_URL } from './config';
 import { Icon } from './ui';
 
 const CONTACT_DRAFT_STORAGE_KEY = 'archi2go-contact-draft';
@@ -136,7 +135,7 @@ export function AppMenu({
             target="_blank"
             rel="noreferrer"
             onClick={() => close(false)}>
-            time2map.com
+            More Time2Map projects
             <Icon name="external" />
           </a>
         </div>
@@ -180,17 +179,34 @@ export function AboutDialog({ onClose, onContact }: { onClose: () => void; onCon
           onClick={onClose}>
           <Icon name="close" />
         </button>
-        <Archi2goLogo />
-        <p className="v2-about-eyebrow">Independent city guides</p>
-        <h2 id="v2-about-title">Good places, with a reason to go.</h2>
-        <p>
-          Archi2go gathers architecture, public spaces and unusual city stories into one concise map. Every place is
-          thoughtfully selected, researched and presented with a clear reason to visit.
-        </p>
+        <a
+          className="v2-about-brand"
+          href={ARCHI2GO_ABOUT_URL}
+          target="_blank"
+          rel="noreferrer">
+          <i className="archi2go-mark" aria-hidden="true">
+            <svg viewBox="200 210 623 628">
+              <path d="M200 590 630 210v283L200 838Z" fill="currentColor" />
+              <path d="M632 495h191v343H632Z" fill="currentColor" />
+            </svg>
+          </i>
+          <span className="v2-about-brand-label">
+            <h2 id="v2-about-title">About Archi2go</h2>
+            <Icon name="external" />
+          </span>
+        </a>
         <dl className="v2-about-facts">
           <div>
             <dt>Photos</dt>
-            <dd>Wikimedia Commons, credited on each photo</dd>
+            <dd>
+              <a
+                href="https://commons.wikimedia.org/"
+                target="_blank"
+                rel="noreferrer">
+                Wikimedia Commons
+              </a>
+              , credited on each photo
+            </dd>
           </div>
           <div>
             <dt>Map</dt>
@@ -381,7 +397,7 @@ export function ContactDialog({ onClose }: { onClose: () => void }) {
           <Icon name="close" />
         </button>
 
-        <p className="v2-about-eyebrow">Contact Archi2go</p>
+        <p className="v2-about-eyebrow">Contact us</p>
         <h2 id="v2-contact-title">Tell us what’s on your mind.</h2>
         <p id="v2-contact-description">
           Questions, corrections and ideas are welcome. Add a short note and we’ll get back to you as soon as possible.

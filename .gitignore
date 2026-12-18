@@ -23,5 +23,12 @@ yarn-error.*
 .env
 .env*.local
 
+# local design-skill installs (kept on disk, not part of the app)
+.agents/
+.cursor/
+.impeccable/
+skills-lock.json
+PRODUCT.md
+
 # typescript
 *.tsbuildinfo

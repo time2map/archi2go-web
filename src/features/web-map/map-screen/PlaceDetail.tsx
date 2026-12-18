@@ -100,7 +100,8 @@ export function PlaceDetail({
 
   const stepPhoto = useCallback(
     (delta: number) => {
-      setPhotoIndex((current) => Math.min(photoCount - 1, Math.max(0, current + delta)));
+      if (photoCount <= 0) return;
+      setPhotoIndex((current) => ((current + delta) % photoCount + photoCount) % photoCount);
     },
     [photoCount]
   );
@@ -245,8 +246,7 @@ export function PlaceDetail({
                   }
                   if (drag.axis !== 'x') return;
                   suppressClickRef.current = true;
-                  const atEdge = (photoIndex === 0 && dx > 0) || (photoIndex === photoCount - 1 && dx < 0);
-                  setDragOffset(atEdge ? dx / 3 : dx);
+                  setDragOffset(dx);
                 }}
                 onPointerUp={(event: ReactPointerEvent<HTMLDivElement>) => {
                   const drag = dragRef.current;
@@ -256,8 +256,8 @@ export function PlaceDetail({
                   const width = viewportRef.current?.clientWidth ?? 1;
                   const dx = event.clientX - drag.startX;
                   const threshold = Math.min(width * 0.18, 70);
-                  if (dx < -threshold && photoIndex < photoCount - 1) stepPhoto(1);
-                  else if (dx > threshold && photoIndex > 0) stepPhoto(-1);
+                  if (dx < -threshold) stepPhoto(1);
+                  else if (dx > threshold) stepPhoto(-1);
                   setDragOffset(0);
                 }}
                 onPointerCancel={() => {
@@ -293,24 +293,20 @@ export function PlaceDetail({
                   ))}
                 </div>
               </div>
-              {photoIndex > 0 ? (
-                <button
-                  className="v2-detail-nav is-prev"
-                  type="button"
-                  onClick={() => stepPhoto(-1)}
-                  aria-label="Previous photo">
-                  <Icon name="chevron-left" />
-                </button>
-              ) : null}
-              {photoIndex < photoCount - 1 ? (
-                <button
-                  className="v2-detail-nav is-next"
-                  type="button"
-                  onClick={() => stepPhoto(1)}
-                  aria-label="Next photo">
-                  <Icon name="chevron-right" />
-                </button>
-              ) : null}
+              <button
+                className="v2-detail-nav is-prev"
+                type="button"
+                onClick={() => stepPhoto(-1)}
+                aria-label="Previous photo">
+                <Icon name="chevron-left" />
+              </button>
+              <button
+                className="v2-detail-nav is-next"
+                type="button"
+                onClick={() => stepPhoto(1)}
+                aria-label="Next photo">
+                <Icon name="chevron-right" />
+              </button>
               <div
                 className="v2-detail-photo-count"
                 aria-live="polite">
