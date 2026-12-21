@@ -11,6 +11,7 @@ export function ArchitectsFilter({
   onSelectAll,
   onClear,
   onOpen,
+  onOpenChange,
   dismissed = false
 }: {
   featured: ArchitectSummary[];
@@ -21,6 +22,7 @@ export function ArchitectsFilter({
   onSelectAll: () => void;
   onClear: () => void;
   onOpen?: () => void;
+  onOpenChange?: (open: boolean) => void;
   /** Another drop, such as search, is open. Only one drop stays open. */
   dismissed?: boolean;
 }) {
@@ -37,6 +39,10 @@ export function ArchitectsFilter({
   }, [dismissed]);
 
   useEffect(() => {
+    onOpenChange?.(open);
+  }, [onOpenChange, open]);
+
+  useEffect(() => {
     if (!open) return;
     let dismissClick = false;
     const closeOutside = (event: PointerEvent) => {
@@ -45,6 +51,8 @@ export function ArchitectsFilter({
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (rootRef.current?.contains(target)) return;
+      // Category switches update the open drop, so they must not dismiss it.
+      if (target instanceof Element && target.closest('.v2-filters')) return;
       dismissClick = true;
       setOpen(false);
     };
@@ -88,8 +96,7 @@ export function ArchitectsFilter({
       menu.style.maxHeight = `${maxHeight}px`;
       const options = menu.querySelector<HTMLElement>('.v2-architects-options');
       if (!options) return;
-      const headHeight = menu.querySelector<HTMLElement>('.v2-architects-menu-head')?.offsetHeight ?? 40;
-      options.style.maxHeight = `${Math.max(88, maxHeight - headHeight)}px`;
+      options.style.maxHeight = `${Math.max(88, maxHeight)}px`;
     };
     fitMenu();
     const observer = new ResizeObserver(fitMenu);
@@ -128,9 +135,26 @@ export function ArchitectsFilter({
                 return !current;
               });
             }}>
-            <span>Architects</span>
+            <i className="v2-architects-filter-mark" aria-hidden="true">
+              <Icon name="set-square" />
+            </i>
+            <span>Top Architects</span>
             <Icon name="chevron-down" />
           </button>
+          {open && (selected.length || featured.length) ? (
+            <div className="v2-architects-filter-actions">
+              {selected.length ? (
+                <button type="button" onClick={onClear}>
+                  Clear
+                </button>
+              ) : null}
+              {featured.length ? (
+                <button type="button" disabled={allFeaturedSelected} onClick={onSelectAll}>
+                  {allFeaturedSelected ? 'All selected' : 'Select all'}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           {selected.length && !open ? (
             <button
               type="button"
@@ -144,50 +168,57 @@ export function ArchitectsFilter({
 
         {open ? (
           <div ref={menuRef} className="v2-architects-menu" id={menuId}>
-            <div className="v2-architects-menu-head">
-              <span>Top architects</span>
-              <div className="v2-architects-menu-actions">
-                {selected.length ? (
-                  <button type="button" onClick={onClear}>
-                    Clear
-                  </button>
-                ) : null}
-                {featured.length ? (
-                  <button type="button" disabled={allFeaturedSelected} onClick={onSelectAll}>
-                    {allFeaturedSelected ? 'All selected' : 'Select all'}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-            {loading ? (
-              <div className="v2-architects-menu-state">Loading architects…</div>
-            ) : error ? (
+            {error && !featured.length ? (
               <div className="v2-architects-menu-state">Architects are unavailable</div>
             ) : (
-              <div className="v2-architects-options" role="listbox" aria-multiselectable="true" aria-label="Top architects">
-                {featured.map((architect) => {
-                  const active = selectedIds.has(architect.id);
-                  return (
-                    <button
-                      key={architect.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={active ? 'is-selected' : ''}
-                      onClick={() => onToggle(architect)}>
-                      <span className="v2-architects-option-check" aria-hidden="true">
-                        {active ? <Icon name="check" /> : null}
-                      </span>
-                      <span>
-                        <strong>{architect.name}</strong>
-                        <small>
-                          {architect.projectCount}{' '}
-                          {architect.projectCount === 1 ? 'project' : 'projects'}
-                        </small>
-                      </span>
-                    </button>
-                  );
-                })}
+              <div
+                className="v2-architects-options"
+                role="listbox"
+                aria-multiselectable="true"
+                aria-label="Top Architects"
+                aria-busy={loading || undefined}>
+                {featured.length
+                  ? featured.map((architect) => {
+                      const active = selectedIds.has(architect.id);
+                      return (
+                        <button
+                          key={architect.id}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          className={active ? 'is-selected' : ''}
+                          onClick={() => onToggle(architect)}>
+                          <span className="v2-architects-option-check" aria-hidden="true">
+                            {active ? <Icon name="check" /> : null}
+                          </span>
+                          <span>
+                            <strong>{architect.name}</strong>
+                            {loading ? (
+                              <small>
+                                <span className="v2-skel-line is-projects" aria-hidden="true" />
+                                <span className="v2-visually-hidden">Loading project count</span>
+                              </small>
+                            ) : (
+                              <small>
+                                {architect.projectCount}{' '}
+                                {architect.projectCount === 1 ? 'project' : 'projects'}
+                              </small>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })
+                  : loading
+                    ? Array.from({ length: 10 }, (_, index) => (
+                        <div key={index} className="v2-architects-option-skeleton" aria-hidden="true">
+                          <span className="v2-architects-option-check" />
+                          <span>
+                            <span className="v2-skel-line is-title" />
+                            <span className="v2-skel-line is-projects" />
+                          </span>
+                        </div>
+                      ))
+                    : null}
               </div>
             )}
           </div>

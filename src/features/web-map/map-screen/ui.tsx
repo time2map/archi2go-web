@@ -11,6 +11,17 @@ import type { IconName } from './config';
 
 export const PreviewLoadingContext = createContext(false);
 
+const CATEGORY_ICONS: Partial<Record<string, IconName>> = {
+  architecture: 'modern',
+  tourism: 'tourism',
+  walk: 'walk'
+};
+
+export function CategoryIcon({ category }: { category: string }) {
+  const name = CATEGORY_ICONS[category];
+  return name ? <Icon name={name} /> : null;
+}
+
 export function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
     'arrow-left': (
@@ -67,6 +78,14 @@ export function Icon({ name }: { name: IconName }) {
       </>
     ),
     message: <path d="M4 5h16v11H10l-6 4V5Z" />,
+    modern: (
+      <>
+        <path d="M4 21V10l9-6v17" />
+        <path d="M13 12h7v9" />
+        <path d="M2 21h20" />
+        <path d="M7 14h3" />
+      </>
+    ),
     search: (
       <>
         <circle
@@ -77,11 +96,30 @@ export function Icon({ name }: { name: IconName }) {
         <path d="m20 20-4-4" />
       </>
     ),
+    'set-square': (
+      <>
+        <path d="M4 4v16h16Z" />
+        <path d="M7 11.24V17h5.76Z" />
+      </>
+    ),
     studio: (
       <>
         <path d="M4 19V7l8-3 8 3v12" />
         <path d="M9 19v-6h6v6" />
         <path d="M9 10h6" />
+      </>
+    ),
+    tourism: (
+      <>
+        <path d="M3 9h18L12 4Z" />
+        <path d="M6 12v6M10 12v6M14 12v6M18 12v6" />
+        <path d="M3 20h18" />
+      </>
+    ),
+    walk: (
+      <>
+        <path d="M5 12h5v9H5Z" />
+        <path d="M14 3h5v9h-5Z" />
       </>
     )
   };

@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { CATEGORY_META, type CuratedCity, type CuratedPlace, type PlacePhoto } from '../places';
 import { largePhotoUrl } from './photoUtils';
-import { Icon, PhotoCredit, PreviewLoadingContext, V2Image } from './ui';
+import { CategoryIcon, Icon, PhotoCredit, PreviewLoadingContext, V2Image } from './ui';
 
 export function PhotoLightbox({
   place,
@@ -180,6 +180,7 @@ export function PhotoLightbox({
         ) : null}
         <figcaption>
           <span className="v2-lightbox-kicker">
+            <CategoryIcon category={place.category} />
             {CATEGORY_META[place.category].label} — {city.name}
           </span>
           <strong id="v2-lightbox-title">{place.title}</strong>

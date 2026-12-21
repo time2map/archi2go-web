@@ -211,7 +211,10 @@ export const applied3dObjects = new WeakMap<MapboxMap, boolean>();
 export function setShow3dObjects(map: MapboxMap, show: boolean) {
   if (applied3dObjects.get(map) === show) return;
   try {
-    map.setConfigProperty('basemap', 'show3dObjects', show);
+    // Standard draws extruded buildings from these flags. show3dObjects is ignored by the style.
+    map.setConfigProperty('basemap', 'show3dBuildings', show);
+    map.setConfigProperty('basemap', 'show3dLandmarks', show);
+    map.setConfigProperty('basemap', 'show3dFacades', show);
     applied3dObjects.set(map, show);
   } catch {
     // Styles without the Standard basemap import don't expose this config.
@@ -219,6 +222,13 @@ export function setShow3dObjects(map: MapboxMap, show: boolean) {
 }
 
 const compassBound = new WeakSet<MapboxMap>();
+const compassClickHandlers = new WeakMap<MapboxMap, () => boolean>();
+
+/** Return true from the handler to keep the compass click and skip the north reset. */
+export function setCompassClickHandler(map: MapboxMap, handler: (() => boolean) | null) {
+  if (handler) compassClickHandlers.set(map, handler);
+  else compassClickHandlers.delete(map);
+}
 
 // Same cutoff as the zoom handler: above this the camera is already in the tilted 3D plane.
 const PITCHED_PLANE = 20;
@@ -234,6 +244,7 @@ export function bindCompassReset(map: MapboxMap) {
       if (!(target instanceof Element) || !target.closest('.mapboxgl-ctrl-compass')) return;
       event.preventDefault();
       event.stopPropagation();
+      if (compassClickHandlers.get(map)?.()) return;
       map.stop();
       map.easeTo({
         bearing: 0,

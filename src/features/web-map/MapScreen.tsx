@@ -50,8 +50,10 @@ import {
   FILTERS,
   HOVER_PREVIEW_OPEN_MS,
   HOVER_PREVIEW_QUERY,
+  MAP_MAX_PITCH,
   MAPBOX_TOKEN,
   MAX_PHOTO_PINS,
+  MOBILE_QUERY_WIDTH,
   PLACE_3D_BEARING,
   PLACE_3D_PITCH,
   PLACE_ZOOM,
@@ -81,6 +83,7 @@ import {
   focusPlaceCamera,
   focusWorldCamera,
   getMapPadding,
+  getPlace3dZoom,
   getVisibleMapBounds,
   isPlaceInsideBounds,
   pickPhotoPlaceIds,
@@ -116,6 +119,15 @@ const EMPTY_GLOBAL_SEARCH: GlobalPlaceSearchResult = {
   groups: [],
   architects: []
 };
+
+/** Phone layout always starts flat. Desktop keeps the saved choice, and defaults to 3D. */
+function initialBuildings3d() {
+  if (window.innerWidth < MOBILE_QUERY_WIDTH) return false;
+  const stored = localStorage.getItem(BUILDINGS_3D_STORAGE_KEY);
+  if (stored === 'on') return true;
+  if (stored === 'off') return false;
+  return true;
+}
 
 function readCamera(map: MapboxMap): CameraSnapshot {
   const center = map.getCenter();
@@ -156,6 +168,27 @@ function emptyBootCity(id = WORLD_CITY_ID): CuratedCity {
 
 function emptyGuideFromSummary(summary: CitySummary): CuratedCity {
   return { ...summary, places: [] };
+}
+
+function placesInCategory(places: CuratedPlace[], category: CategoryFilter): CuratedPlace[] {
+  return category === 'all' ? places : places.filter((place) => place.category === category);
+}
+
+/** Recount the fixed Top-10 from the places currently in scope. The bureau list itself stays intact. */
+function withScopedProjectCounts(featured: ArchitectSummary[], places: CuratedPlace[]): ArchitectSummary[] {
+  const counts = new Map(featured.map((architect) => [architect.id, 0]));
+  for (const place of places) {
+    const seen = new Set<string>();
+    for (const credit of place.architects ?? []) {
+      if (!counts.has(credit.id) || seen.has(credit.id)) continue;
+      seen.add(credit.id);
+      counts.set(credit.id, (counts.get(credit.id) ?? 0) + 1);
+    }
+  }
+  return featured.map((architect) => ({
+    ...architect,
+    projectCount: counts.get(architect.id) ?? 0
+  }));
 }
 
 /** Full city/world guides only — rejects 1-place stubs from architect/search hydrate. */
@@ -339,9 +372,12 @@ function MapScreenContent({
   const [featuredBureaus, setFeaturedBureaus] = useState<ArchitectSummary[]>([]);
   const [featuredBureausLoading, setFeaturedBureausLoading] = useState(true);
   const [featuredBureausError, setFeaturedBureausError] = useState<string | null>(null);
+  const [worldScopedFeatured, setWorldScopedFeatured] = useState<ArchitectSummary[] | null>(null);
+  const [worldScopedFeaturedLoading, setWorldScopedFeaturedLoading] = useState(false);
+  const [featuredScopePlaces, setFeaturedScopePlaces] = useState<CuratedPlace[] | null>(null);
+  const [featuredScopeLoading, setFeaturedScopeLoading] = useState(false);
   const [selectedBureaus, setSelectedBureaus] = useState<ArchitectSummary[]>([]);
   const [bureauFilterHits, setBureauFilterHits] = useState<GlobalPlaceHit[]>([]);
-  const [bureauFilterTotal, setBureauFilterTotal] = useState(0);
   const [bureauFilterLoading, setBureauFilterLoading] = useState(false);
   const [bureauFilterError, setBureauFilterError] = useState<string | null>(null);
   const selectedBureauIds = useMemo(() => selectedBureaus.map((bureau) => bureau.id), [selectedBureaus]);
@@ -426,7 +462,7 @@ function MapScreenContent({
   const [highlightedPlaceId, setHighlightedPlaceId] = useState<string | null>(null);
   /** After Explore city guide: scroll the place grid to this card once the list mounts. */
   const [scrollToPlaceId, setScrollToPlaceId] = useState<string | null>(null);
-  const [buildings3d, setBuildings3d] = useState(() => localStorage.getItem(BUILDINGS_3D_STORAGE_KEY) !== 'off');
+  const [buildings3d, setBuildings3d] = useState(initialBuildings3d);
   // Only the threshold matters for rendering; storing the raw zoom re-rendered every marker each frame.
   const [atBuildingsZoom, setAtBuildingsZoom] = useState(() => Boolean(initialRoute.placeId));
   const [mapZoom, setMapZoom] = useState(() =>
@@ -492,7 +528,6 @@ function MapScreenContent({
   useEffect(() => {
     if (!selectedBureauIds.length) {
       setBureauFilterHits([]);
-      setBureauFilterTotal(0);
       setBureauFilterLoading(false);
       setBureauFilterError(null);
       return;
@@ -503,28 +538,25 @@ function MapScreenContent({
     setBureauFilterError(null);
     loadAggregatePlaces({
       architectIds: selectedBureauIds,
-      group: activeCategory === 'all' ? undefined : activeCategory,
       bbox: resultBounds
         ? [resultBounds.west, resultBounds.south, resultBounds.east, resultBounds.north]
         : null,
       signal: controller.signal
     })
-      .then(({ hits, total }) => {
+      .then(({ hits }) => {
         if (controller.signal.aborted) return;
         setBureauFilterHits(hits);
-        setBureauFilterTotal(total);
         setBureauFilterLoading(false);
         setResultsVersion((value) => value + 1);
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
         setBureauFilterHits([]);
-        setBureauFilterTotal(0);
         setBureauFilterLoading(false);
         setBureauFilterError(reason instanceof Error ? reason.message : 'Architect projects are unavailable');
       });
     return () => controller.abort();
-  }, [activeCategory, resultBounds, selectedBureauIds]);
+  }, [resultBounds, selectedBureauIds]);
 
   const addBureauFilter = useCallback((bureau: ArchitectSummary) => {
     setSelectedBureaus((current) =>
@@ -726,11 +758,13 @@ function MapScreenContent({
 
   const activeCity = cityCache[activeCityId] ?? initialCity;
   const isWorldMode = activeCity.id === WORLD_CITY_ID;
-  // Between cities shows a bureau's projects worldwide; a city guide keeps only that city's projects.
-  const scopedBureauHits = useMemo(
-    () => (isWorldMode ? bureauFilterHits : bureauFilterHits.filter((hit) => hit.city.id === activeCity.id)),
-    [activeCity.id, bureauFilterHits, isWorldMode]
-  );
+  // Filter off: the dropdown count is the bureau's full total, so the list keeps every matching
+  // project, including Between cities and other guides. Filter on in a city guide keeps this city's
+  // projects, matching the recounted count for the map area.
+  const scopedBureauHits = useMemo(() => {
+    if (isWorldMode || !resultBounds) return bureauFilterHits;
+    return bureauFilterHits.filter((hit) => hit.city.id === activeCity.id);
+  }, [activeCity.id, bureauFilterHits, isWorldMode, resultBounds]);
   const places = useMemo(
     () => (bureauFilterActive ? scopedBureauHits.map((hit) => hit.place) : activeCity.places),
     [activeCity.places, bureauFilterActive, scopedBureauHits]
@@ -744,6 +778,85 @@ function MapScreenContent({
     () => (resultBounds ? places.filter((place) => isPlaceInsideBounds(place, resultBounds)) : places),
     [places, resultBounds]
   );
+  // Top-10 stays fixed. Counts follow the active category and the projects the list can show.
+  // Filter by map area recounts that same scope inside the city or the visible map.
+  const cityScopedFeatured = useMemo(() => {
+    if (isWorldMode || !resultBounds || !featuredBureaus.length || !activeCity.places.length) return null;
+    const scoped = placesInCategory(
+      activeCity.places.filter((place) => isPlaceInsideBounds(place, resultBounds)),
+      activeCategory
+    );
+    return withScopedProjectCounts(featuredBureaus, scoped);
+  }, [activeCategory, activeCity.places, featuredBureaus, isWorldMode, resultBounds]);
+  const categoryScopedFeatured = useMemo(() => {
+    if (resultBounds || !featuredScopePlaces || !featuredBureaus.length) return null;
+    return withScopedProjectCounts(featuredBureaus, placesInCategory(featuredScopePlaces, activeCategory));
+  }, [activeCategory, featuredBureaus, featuredScopePlaces, resultBounds]);
+  const featuredBureausForPicker =
+    cityScopedFeatured ?? worldScopedFeatured ?? categoryScopedFeatured ?? featuredBureaus;
+  const featuredPickerLoading =
+    featuredBureausLoading ||
+    (!isWorldMode && Boolean(resultBounds) && (loadingCityId !== null || activeCity.places.length === 0)) ||
+    (isWorldMode && worldScopedFeaturedLoading) ||
+    (!resultBounds && (featuredScopeLoading || !featuredScopePlaces));
+
+  useEffect(() => {
+    if (!isWorldMode || !featuredBureaus.length || !resultBounds) {
+      setWorldScopedFeatured(null);
+      setWorldScopedFeaturedLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setWorldScopedFeaturedLoading(true);
+    loadAggregatePlaces({
+      architectIds: [],
+      bbox: [resultBounds.west, resultBounds.south, resultBounds.east, resultBounds.north],
+      signal: controller.signal
+    })
+      .then(({ hits }) => {
+        if (controller.signal.aborted) return;
+        const scoped = placesInCategory(
+          hits.map((hit) => hit.place).filter((place) => isPlaceInsideBounds(place, resultBounds)),
+          activeCategory
+        );
+        setWorldScopedFeatured(withScopedProjectCounts(featuredBureaus, scoped));
+        setWorldScopedFeaturedLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setWorldScopedFeatured(null);
+        setWorldScopedFeaturedLoading(false);
+      });
+    return () => controller.abort();
+  }, [activeCategory, featuredBureaus, isWorldMode, resultBounds]);
+
+  // Filter by map area off: load the projects behind the Top-10, then count the active category.
+  useEffect(() => {
+    if (resultBounds || !featuredBureaus.length) {
+      setFeaturedScopePlaces(null);
+      setFeaturedScopeLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setFeaturedScopeLoading(true);
+    loadAggregatePlaces({
+      architectIds: featuredBureaus.map((bureau) => bureau.id),
+      signal: controller.signal
+    })
+      .then(({ hits }) => {
+        if (controller.signal.aborted) return;
+        setFeaturedScopePlaces(hits.map((hit) => hit.place));
+        setFeaturedScopeLoading(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setFeaturedScopePlaces([]);
+        setFeaturedScopeLoading(false);
+      });
+    return () => controller.abort();
+  }, [featuredBureaus, resultBounds]);
 
   // Between cities below city zoom: walks stay in All as points. The Walk tab returns at city zoom.
   const walkFilterVisible = !isWorldMode || mapZoom >= CITY_ZOOM;
@@ -1570,6 +1683,20 @@ function MapScreenContent({
     });
   }, []);
 
+  // Entering the phone layout drops 3D until the button turns it on. Desktop restores the saved choice.
+  const wasMobileSheetRef = useRef(isMobileSheet);
+  useEffect(() => {
+    const wasMobile = wasMobileSheetRef.current;
+    wasMobileSheetRef.current = isMobileSheet;
+    if (wasMobile === isMobileSheet) return;
+    if (isMobileSheet) {
+      setBuildings3d(false);
+      return;
+    }
+    const stored = localStorage.getItem(BUILDINGS_3D_STORAGE_KEY);
+    setBuildings3d(stored !== 'off');
+  }, [isMobileSheet]);
+
   /** Shows a city once its places are available; only the latest request wins. */
   const showCity = useCallback(
     (
@@ -2096,15 +2223,22 @@ function MapScreenContent({
       map.easeTo({ pitch: 0, bearing: 0, duration: 320 });
       return;
     }
-    // Tilt in place only — don't reframe a selected place the user may have panned away from.
-    if (map.getZoom() < BUILDINGS_3D_MIN_ZOOM) return;
+    const phone = isMobileSheetRef.current;
+    const tooFar = map.getZoom() < BUILDINGS_3D_MIN_ZOOM;
+    // Desktop keeps the current framing: 3D buildings wait until the user zooms in.
+    // On the phone the 3D button is the only way into 3D, so a place view that is
+    // still short of the building zoom has to move closer and tilt.
+    if (tooFar && !phone) return;
     map.stop();
+    // Phone maxPitch is 0 while 3D is off; raise it before the tilt or the camera stays flat.
+    if (phone) map.setMaxPitch(MAP_MAX_PITCH);
     map.easeTo({
+      ...(phone && tooFar ? { zoom: Math.max(map.getZoom(), getPlace3dZoom()) } : {}),
       pitch: PLACE_3D_PITCH,
       bearing: Math.abs(map.getBearing()) < 1 ? PLACE_3D_BEARING : map.getBearing(),
-      duration: 520
+      duration: phone && tooFar ? 780 : 520
     });
-  }, [buildings3d, mapReady]);
+  }, [buildings3d, isMobileSheetRef, mapReady]);
 
   useEffect(() => {
     if (selectedPlaceId || !lastSelectedIdRef.current) return;
@@ -2489,7 +2623,7 @@ function MapScreenContent({
           activeCity={activeCity}
           isWorldMode={isWorldMode}
           resultCount={
-            bureauFilterActive ? (isWorldMode ? bureauFilterTotal : scopedBureauHits.length) : resultPlaces.length
+            bureauFilterActive ? placeSearch.matchCount : resultPlaces.length
           }
           resultsVersion={resultsVersion}
           sequenceLabel={
@@ -2507,9 +2641,9 @@ function MapScreenContent({
           search={placeSearch}
           availableFilters={availableFilters}
           activeCategory={activeCategory}
-          featuredBureaus={featuredBureaus}
+          featuredBureaus={featuredBureausForPicker}
           selectedBureaus={selectedBureaus}
-          featuredBureausLoading={featuredBureausLoading}
+          featuredBureausLoading={featuredPickerLoading}
           featuredBureausError={featuredBureausError}
           bureauFilterError={bureauFilterError}
           query=""

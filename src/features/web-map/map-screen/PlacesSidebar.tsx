@@ -26,7 +26,7 @@ import type { ArchitectCollection } from './architectFixtures';
 import type { GlobalPlaceHit } from './globalPlaceSearch';
 import { PlaceCard } from './PlaceCard';
 import { PlaceDetail } from './PlaceDetail';
-import { Icon, PlaceListSkeleton } from './ui';
+import { CategoryIcon, Icon, PlaceListSkeleton } from './ui';
 import type { MobileSheetApi } from './useMobileSheet';
 
 export function PlacesSidebar({
@@ -190,6 +190,17 @@ export function PlacesSidebar({
   // Where the selected tab's underline sits, as a slice of the full-row rule.
   const [rule, setRule] = useState<{ x: number; scale: number } | null>(null);
   const [categoryInfoOpen, setCategoryInfoOpen] = useState(false);
+  const [architectsMenuOpen, setArchitectsMenuOpen] = useState(false);
+  const [architectsMenuDismiss, setArchitectsMenuDismiss] = useState(false);
+  const onArchitectsMenuOpenChange = useCallback((next: boolean) => {
+    setArchitectsMenuOpen(next);
+    if (!next) setArchitectsMenuDismiss(false);
+  }, []);
+
+  useEffect(() => {
+    // The outside pointerdown can close the drop before the scrim click lands.
+    if (architectsMenuDismiss && !architectsMenuOpen) setArchitectsMenuDismiss(false);
+  }, [architectsMenuDismiss, architectsMenuOpen]);
 
   useEffect(() => {
     if (!categoryInfoOpen) return;
@@ -221,9 +232,11 @@ export function PlacesSidebar({
     const tabLeft = filters.getBoundingClientRect().left + active.offsetLeft - filters.scrollLeft;
     const width = stageBox.width;
     if (width <= 0) return;
+    // A little wider than the label, so the mark clears the word on both sides.
+    const pad = 4;
     const next = {
-      x: tabLeft - stageBox.left,
-      scale: active.offsetWidth / width
+      x: tabLeft - stageBox.left - pad,
+      scale: (active.offsetWidth + pad * 2) / width
     };
     setRule((current) =>
       current &&
@@ -324,6 +337,14 @@ export function PlacesSidebar({
           className="v2-sidebar-search-scrim"
           aria-label="Return to city guide"
           onClick={onDismissSearch}
+        />
+      ) : null}
+      {architectsMenuOpen && !showPlaceDetail ? (
+        <button
+          type="button"
+          className="v2-sidebar-architects-scrim"
+          aria-label="Close Top Architects"
+          onClick={() => setArchitectsMenuDismiss(true)}
         />
       ) : null}
       {isMobileSheet ? (
@@ -446,6 +467,7 @@ export function PlacesSidebar({
                               if (resultsRef.current) resultsRef.current.scrollTop = 0;
                             }}
                             aria-pressed={activeCategory === filter.value}>
+                            <CategoryIcon category={filter.value} />
                             {filter.label}
                           </button>
                         ))}
@@ -468,7 +490,10 @@ export function PlacesSidebar({
                           <dl>
                             {FILTERS.map((filter) => (
                               <div key={filter.value}>
-                                <dt>{filter.label}</dt>
+                                <dt>
+                                  <CategoryIcon category={filter.value} />
+                                  {filter.label}
+                                </dt>
                                 <dd>{filter.description}</dd>
                               </div>
                             ))}
@@ -490,7 +515,8 @@ export function PlacesSidebar({
                     onToggle={onToggleBureau}
                     onSelectAll={onSelectAllBureaus}
                     onClear={onClearBureaus}
-                    dismissed={searchPanelOpen}
+                    dismissed={Boolean(searchPanelOpen) || architectsMenuDismiss}
+                    onOpenChange={onArchitectsMenuOpenChange}
                     onOpen={() => {
                       onArchitectsFilterOpen?.();
                       if (isMobileSheet && sheetLevel !== 'full') sheet.changeSheetLevel('full');

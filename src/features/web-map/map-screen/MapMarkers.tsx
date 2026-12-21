@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Marker, useControl } from 'react-map-gl/mapbox';
 import { CATEGORY_META, placeByline, type CitySummary, type CuratedPlace, type PlacePhoto } from '../places';
 import orbitBuildingIcon from './assets/orbit-building.svg';
-import { PhotoCredit, V2Image } from './ui';
+import { CategoryIcon, PhotoCredit, V2Image } from './ui';
 
 /** Marker thumb → card src. Handles cache (no onLoad) and a broken thumb URL. */
 function PlacePinPhoto({
@@ -344,7 +344,10 @@ export function HoverPreview({
         )}
       </span>
       <span className="v2-hover-copy">
-        <small>{category.label}</small>
+        <small>
+          <CategoryIcon category={place.category} />
+          {category.label}
+        </small>
         <strong>{place.title}</strong>
         {byline ? <span>{byline}</span> : null}
         {place.photo && !photoFailed ? <PhotoCredit photo={place.photo} linked={false} /> : null}

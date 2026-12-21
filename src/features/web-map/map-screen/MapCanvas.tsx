@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import type { Map as MapboxMap } from 'mapbox-gl';
-import Map, { AttributionControl, NavigationControl, Popup } from 'react-map-gl/mapbox';
+import type { GeolocateControl as GeolocateControlInstance, Map as MapboxMap } from 'mapbox-gl';
+import Map, { AttributionControl, GeolocateControl, NavigationControl, Popup } from 'react-map-gl/mapbox';
 import {
   EUROPE_OVERVIEW,
   placeHasMapGeometry,
@@ -32,6 +32,8 @@ import {
   applied3dObjects,
   bindCompassReset,
   focusPlaceCamera,
+  setCompassClickHandler,
+  setShow3dObjects,
   getBufferedMapBounds,
   getMapPadding,
   getPlace3dZoom,
@@ -164,6 +166,13 @@ export function MapCanvas({
     clearHover: () => undefined
   });
   const [mapLoaded, setMapLoaded] = useState(false);
+  const [locateNotice, setLocateNotice] = useState<string | null>(null);
+  const [userLocateActive, setUserLocateActive] = useState(false);
+  const geolocateRef = useRef<GeolocateControlInstance | null>(null);
+  const userLocateActiveRef = useRef(false);
+  const isMobileSheetRef = useRef(isMobileSheet);
+  isMobileSheetRef.current = isMobileSheet;
+  userLocateActiveRef.current = userLocateActive;
   const [isOrbiting, setIsOrbiting] = useState(false);
   const [orbitPreparing, setOrbitPreparing] = useState(false);
   const orbitPreparingRef = useRef(false);
@@ -320,10 +329,12 @@ export function MapCanvas({
 
   // Auto-orbit only when the selected place changes (with 3D already on), not on the 3D toggle.
   // Skip places with line/polygon geometry — orbit over walk shapes is noise.
+  // On the phone the flight waits for the orbit button.
   useEffect(() => {
     stopOrbit();
     const map = mapRef.current;
     if (!mapLoaded || !map || !selectedPlaceId || !buildings3dRef.current) return;
+    if (isMobileSheet) return;
     if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
@@ -350,7 +361,55 @@ export function MapCanvas({
       map.off('moveend', startWhenSettled);
       stopOrbit();
     };
-  }, [buildings3dRef, mapLoaded, mapRef, selectedPlace, selectedPlaceId, startOrbit, stopOrbit]);
+  }, [buildings3dRef, isMobileSheet, mapLoaded, mapRef, selectedPlace, selectedPlaceId, startOrbit, stopOrbit]);
+
+  // On the phone the compass button is the location control: first tap finds you, later taps center again.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapLoaded || !map) return;
+    setCompassClickHandler(map, () => {
+      if (!isMobileSheetRef.current) return false;
+      const control = geolocateRef.current;
+      if (!control) return false;
+      if (!userLocateActiveRef.current) {
+        control.trigger();
+        return true;
+      }
+      const pitch = map.getPitch() > 20 ? PLACE_3D_PITCH : 0;
+      map.stop();
+      // Follow only re-centers from the unlocked state, so unlock first and lock again.
+      control.setFollowUserLocation(false);
+      control.setFollowUserLocation(true);
+      const resetNorth = () => {
+        if (Math.abs(map.getBearing()) < 0.2 && Math.abs(map.getPitch() - pitch) < 0.2) return;
+        map.easeTo({ bearing: 0, pitch, duration: 450 });
+      };
+      if (map.isMoving()) map.once('moveend', resetNorth);
+      else resetNorth();
+      return true;
+    });
+    return () => setCompassClickHandler(map, null);
+  }, [mapLoaded, mapRef]);
+
+  useEffect(() => {
+    if (!mapLoaded) return;
+    const button = mapRef.current?.getContainer().querySelector<HTMLButtonElement>('.mapboxgl-ctrl-compass');
+    if (!button) return;
+    const label = !isMobileSheet
+      ? 'Reset bearing to north'
+      : userLocateActive
+        ? 'Center on my location'
+        : 'Show my location and facing direction';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.classList.toggle('is-locating', isMobileSheet && userLocateActive);
+  }, [isMobileSheet, mapLoaded, mapRef, userLocateActive]);
+
+  useEffect(() => {
+    if (isMobileSheet) return;
+    setUserLocateActive(false);
+    setLocateNotice(null);
+  }, [isMobileSheet]);
   // List hover can promote a dot to a photo pin; map hover keeps the marker and floats the card above it.
   const isDotPlace = (placeId: string) =>
     placeId !== selectedPlaceId &&
@@ -437,9 +496,9 @@ export function MapCanvas({
           // Allow zooming out to a global view from any guide, search, or Architects session.
           minZoom={2}
           maxZoom={19}
-          maxPitch={MAP_MAX_PITCH}
+          maxPitch={isMobileSheet && !buildings3d ? 0 : MAP_MAX_PITCH}
           dragRotate
-          touchPitch={isMobileSheet}
+          touchPitch={isMobileSheet && buildings3d}
           fadeDuration={isMobileSheet ? 0 : 150}
           attributionControl={false}
           logoPosition="bottom-right"
@@ -451,7 +510,9 @@ export function MapCanvas({
           config={{
             basemap: {
               ...currentBasemap,
-              show3dObjects: buildings3d
+              show3dBuildings: buildings3d,
+              show3dLandmarks: buildings3d,
+              show3dFacades: buildings3d
             }
           }}
           onLoad={(event) => {
@@ -462,7 +523,8 @@ export function MapCanvas({
             const zoom = event.target.getZoom();
             lastZoomRef.current = zoom;
             updateZoomModes(zoom);
-            applied3dObjects.set(event.target, buildings3dRef.current);
+            applied3dObjects.delete(event.target);
+            setShow3dObjects(event.target, buildings3dRef.current);
             ensureCustomRoadLabels(event.target);
             ensureCustomPlaceLabels(event.target);
             syncBasemapLabels(event.target, isWorldMode);
@@ -561,11 +623,15 @@ export function MapCanvas({
               });
               return;
             }
-            // Leaving the 3D band returns the map to 2D, on the phone too. Below it, a tilt set by hand
-            // on the phone stays; the desktop overview always drops back to top-down.
-            if ((crossedOutOf3d || !isMobileSheet) && map.getPitch() > 0.5) {
+            // Phone stays top-down until the 3D button is on. Leaving the close band, and the
+            // desktop overview, also return the camera to flat.
+            if (map.getPitch() > 0.5 && (!isMobileSheet || !buildings3dRef.current || crossedOutOf3d)) {
               map.stop();
-              map.easeTo(crossedOutOf3d ? { pitch: 0, bearing: 0, duration: 420 } : { pitch: 0, duration: 180 });
+              map.easeTo(
+                crossedOutOf3d || isMobileSheet
+                  ? { pitch: 0, bearing: 0, duration: 420 }
+                  : { pitch: 0, duration: 180 }
+              );
             }
           }}
           onDragStart={() => {
@@ -589,6 +655,30 @@ export function MapCanvas({
             active={effectiveBuildings3d}
             onToggle={onToggleBuildings3d}
           />
+          {isMobileSheet ? (
+            <GeolocateControl
+              ref={geolocateRef}
+              position="top-right"
+              showButton={false}
+              trackUserLocation
+              showUserHeading
+              showAccuracyCircle
+              positionOptions={{ enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }}
+              fitBoundsOptions={{ maxZoom: 16 }}
+              onGeolocate={() => {
+                setLocateNotice(null);
+                setUserLocateActive(true);
+              }}
+              onError={(event) => {
+                setUserLocateActive(false);
+                setLocateNotice(
+                  event.code === 1
+                    ? 'Location is blocked. Allow location access to see where you are and which way you face.'
+                    : 'Location is unavailable right now.'
+                );
+              }}
+            />
+          ) : null}
           {canOrbitSelected ? (
             <OrbitControl
               active={isOrbiting}
@@ -674,6 +764,13 @@ export function MapCanvas({
             </Popup>
           ) : null}
         </Map>
+      ) : null}
+      {isMobileSheet && locateNotice ? (
+        <p
+          className="v2-locate-status"
+          role="status">
+          {locateNotice}
+        </p>
       ) : null}
     </div>
   );

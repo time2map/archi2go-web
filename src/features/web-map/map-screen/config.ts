@@ -75,8 +75,12 @@ export type IconName =
   | 'location'
   | 'menu'
   | 'message'
+  | 'modern'
   | 'search'
-  | 'studio';
+  | 'set-square'
+  | 'studio'
+  | 'tourism'
+  | 'walk';
 
 export const SHEET_LEVELS: SheetLevel[] = ['peek', 'half', 'full'];
 

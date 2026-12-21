@@ -9,7 +9,7 @@ import { WORLD_CITY_ID } from '../data/adapt';
 import { CATEGORY_META, placeArchitectCredits, type CuratedCity, type CuratedPlace } from '../places';
 import { isKeyboardNavigation } from './inputModality';
 import { commonsSearchUrl, googleMapsUrl, uniqueSources } from './photoUtils';
-import { Icon, PhotoCredit, V2Image } from './ui';
+import { CategoryIcon, Icon, PhotoCredit, V2Image } from './ui';
 
 function PopupPlaceholder({ place, city }: { place: CuratedPlace; city: CuratedCity }) {
   return (
@@ -394,7 +394,10 @@ export function PlaceDetail({
         ) : null}
 
         <div className="v2-detail-body">
-          <div className="v2-popup-kicker">{isWorldMode ? 'Modern architecture' : category.label}</div>
+          <div className="v2-popup-kicker">
+            <CategoryIcon category={isWorldMode ? 'architecture' : place.category} />
+            {isWorldMode ? 'Modern architecture' : category.label}
+          </div>
           <h2 id="v2-detail-title">{place.title}</h2>
           {architectCredits.length || place.year || place.area ? (
             <dl className="v2-popup-meta">

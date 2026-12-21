@@ -10,7 +10,7 @@ import { WORLD_CITY_ID } from '../data/cityData';
 import { CATEGORY_META, placeArchitectCredits, placeByline, type CitySummary } from '../places';
 import type { GlobalPlaceHit, GlobalPlaceSearchResult, GlobalSearchArchitect } from './globalPlaceSearch';
 import { googleMapsUrl, listPhotoUrl, uniqueSources } from './photoUtils';
-import { Icon, PhotoCredit, SearchResultsSkeleton, V2Image } from './ui';
+import { CategoryIcon, Icon, PhotoCredit, SearchResultsSkeleton, V2Image } from './ui';
 
 function hitLocation(hit: GlobalPlaceHit) {
   const { city, place } = hit;
@@ -200,7 +200,10 @@ function CompactPlaceCard({
       <div className={`v2-search-compact-bar${closeOnly ? ' is-close-only' : ''}`}>
         {closeOnly ? (
           <>
-            <span className="v2-search-compact-category">{category.label}</span>
+            <span className="v2-search-compact-category">
+              <CategoryIcon category={place.category} />
+              {category.label}
+            </span>
             <button
               type="button"
               className="v2-search-compact-close"
@@ -215,7 +218,10 @@ function CompactPlaceCard({
               <Icon name="arrow-left" />
               <span>{backLabel}</span>
             </button>
-            <span className="v2-search-compact-category">{category.label}</span>
+            <span className="v2-search-compact-category">
+              <CategoryIcon category={place.category} />
+              {category.label}
+            </span>
           </>
         )}
       </div>
