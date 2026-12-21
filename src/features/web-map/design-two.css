@@ -2661,9 +2661,6 @@
 .v2-category-info-tooltip dl { display: grid; gap: 12px; margin: 0; }
 .v2-category-info-tooltip dl > div { display: grid; grid-template-columns: minmax(112px, .75fr) 1.5fr; gap: 12px; }
 .v2-category-info-tooltip dt {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
   color: var(--v2-ink);
   font: 500 10.5px/1.45 var(--v2-font-mono);
   letter-spacing: .04em;
@@ -3047,8 +3044,7 @@
 .v2-popup-kicker .v2-icon,
 .v2-hover-copy small .v2-icon,
 .v2-lightbox-kicker .v2-icon,
-.v2-search-compact-category .v2-icon,
-.v2-category-info-tooltip dt .v2-icon {
+.v2-search-compact-category .v2-icon {
   width: 14px;
   height: 14px;
   margin-right: -2px;

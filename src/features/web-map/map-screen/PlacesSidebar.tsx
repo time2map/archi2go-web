@@ -490,10 +490,7 @@ export function PlacesSidebar({
                           <dl>
                             {FILTERS.map((filter) => (
                               <div key={filter.value}>
-                                <dt>
-                                  <CategoryIcon category={filter.value} />
-                                  {filter.label}
-                                </dt>
+                                <dt>{filter.label}</dt>
                                 <dd>{filter.description}</dd>
                               </div>
                             ))}
