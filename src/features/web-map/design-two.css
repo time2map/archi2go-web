@@ -1121,6 +1121,13 @@
   outline: 2px solid var(--v2-focus);
   outline-offset: -2px;
 }
+.design-variant-two .mapboxgl-ctrl-top-left,
+.design-variant-two .mapboxgl-ctrl-top-right,
+.design-variant-two .mapboxgl-ctrl-bottom-left,
+.design-variant-two .mapboxgl-ctrl-bottom-right {
+  /* City pins are 4, hovered places 5, selected places 6. Keep map chrome above them. */
+  z-index: 10;
+}
 .design-variant-two .mapboxgl-ctrl-top-right {
   top: 50%;
   right: 20px;
@@ -4437,7 +4444,8 @@ button.v2-popup-media { cursor: zoom-in; }
   .is-sheet-dragging .v2-sidebar,
   .is-sheet-dragging .mapboxgl-ctrl-top-right,
   .is-sheet-dragging .mapboxgl-ctrl-bottom-right,
-  .is-sheet-dragging .v2-area-search { transition: none; }
+  .is-sheet-dragging .v2-area-search,
+  .is-sheet-dragging .v2-locate-status { transition: none; }
   .is-sheet-dragging .v2-sidebar { user-select: none; -webkit-user-select: none; }
 
   .v2-sheet-handle {
@@ -4550,7 +4558,7 @@ button.v2-popup-media { cursor: zoom-in; }
     mask-image: linear-gradient(90deg, transparent 0, #000 12px, #000 calc(100% - 20px), transparent 100%);
   }
   .v2-filters button { min-height: 45px; font-size: 14px; }
-  .v2-sidebar-footer { min-height: 44px; padding: 0 var(--v2-gutter); justify-content: flex-start; }
+  .v2-sidebar-footer { min-height: 44px; padding: 0 var(--v2-gutter); justify-content: space-between; }
   [data-sheet="peek"] .v2-sidebar-footer,
   [data-sheet="half"] .v2-sidebar-footer { display: none; }
   [data-sheet="peek"] .v2-results { visibility: hidden; }
@@ -4778,14 +4786,19 @@ button.v2-popup-media { cursor: zoom-in; }
   }
   .design-variant-two .mapboxgl-ctrl-top-right .v2-3d-control { margin-top: 6px; }
   .v2-locate-status {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 4px;
     position: absolute;
-    z-index: 16;
-    left: 14px;
-    right: 64px;
-    bottom: calc(var(--v2-mobile-panel-height) + 14px);
+    z-index: 21;
+    left: 50%;
+    /* Sits between the 3D button and the map-area toggle. */
+    bottom: calc(var(--v2-mobile-panel-height) + 64px);
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    min-height: 44px;
     margin: 0;
-    padding: 10px 12px;
+    padding: 0 2px 0 12px;
     border: 1px solid var(--v2-line-strong);
     border-radius: var(--v2-radius-sm);
     color: var(--v2-ink-soft);
@@ -4793,7 +4806,24 @@ button.v2-popup-media { cursor: zoom-in; }
     box-shadow: var(--v2-shadow-float);
     font-size: 13px;
     line-height: 1.35;
+    text-align: left;
+    pointer-events: auto;
+    transform: translateX(-50%);
+    transition: bottom 360ms var(--v2-sheet-ease), opacity 160ms ease;
   }
+  .v2-locate-status span { flex: 1 1 auto; min-width: 0; }
+  .v2-locate-status button {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    color: var(--v2-ink-soft);
+    background: transparent;
+  }
+  .v2-locate-status button .v2-icon { width: 16px; height: 16px; }
   [data-sheet="full"] .v2-locate-status { opacity: 0; pointer-events: none; }
   .design-variant-two .mapboxgl-ctrl-top-right .v2-3d-control .v2-3d-toggle { background: transparent; }
   .design-variant-two .mapboxgl-ctrl-top-right .v2-3d-control .v2-3d-toggle.is-active { background: var(--v2-ink); }

@@ -49,6 +49,7 @@ import {
 } from './mapDesigns';
 import { Buildings3DControl, HoverPreview, MapCityMarker, MapPlaceMarker, OrbitControl } from './MapMarkers';
 import { PlaceGeometryLayers, type GeometryHoverBridge } from './PlaceGeometryLayers';
+import { Icon } from './ui';
 
 const currentBasemap = SURVEY_MAP_DESIGN.basemap;
 
@@ -170,6 +171,8 @@ export function MapCanvas({
   const [userLocateActive, setUserLocateActive] = useState(false);
   const geolocateRef = useRef<GeolocateControlInstance | null>(null);
   const userLocateActiveRef = useRef(false);
+  const locatePendingRef = useRef(false);
+  const locateRetriedRef = useRef(false);
   const isMobileSheetRef = useRef(isMobileSheet);
   isMobileSheetRef.current = isMobileSheet;
   userLocateActiveRef.current = userLocateActive;
@@ -372,7 +375,20 @@ export function MapCanvas({
       const control = geolocateRef.current;
       if (!control) return false;
       if (!userLocateActiveRef.current) {
-        control.trigger();
+        // A second tap while the first fix is still pending would switch Mapbox tracking off.
+        if (locatePendingRef.current) return true;
+        // A failed watch stays in an error state. One trigger returns it to off; the next one starts again.
+        if (control._watchState !== 'OFF') control.trigger();
+        // Coarse first: a granted permission often times out on a fresh high-accuracy GPS lock.
+        control.options.positionOptions = { enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 };
+        const started = control.trigger();
+        if (!started) {
+          setLocateNotice('Location is unavailable right now.');
+          return true;
+        }
+        locatePendingRef.current = true;
+        locateRetriedRef.current = false;
+        setLocateNotice('Finding your location…');
         return true;
       }
       const pitch = map.getPitch() > 20 ? PLACE_3D_PITCH : 0;
@@ -407,9 +423,17 @@ export function MapCanvas({
 
   useEffect(() => {
     if (isMobileSheet) return;
+    locatePendingRef.current = false;
+    locateRetriedRef.current = false;
     setUserLocateActive(false);
     setLocateNotice(null);
   }, [isMobileSheet]);
+
+  useEffect(() => {
+    if (!locateNotice) return;
+    const timer = window.setTimeout(() => setLocateNotice(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [locateNotice]);
   // List hover can promote a dot to a photo pin; map hover keeps the marker and floats the card above it.
   const isDotPlace = (placeId: string) =>
     placeId !== selectedPlaceId &&
@@ -478,6 +502,8 @@ export function MapCanvas({
         <Map
           mapboxAccessToken={MAPBOX_TOKEN}
           mapStyle={MAPBOX_STYLE}
+          // Standard defaults to a globe. At the overview zoom that draws a curved horizon and leaves the rest of the view empty.
+          projection="mercator"
           initialViewState={{
             longitude: selectedPlace?.coordinates[0] ?? (isWorldMode ? EUROPE_OVERVIEW.center[0] : activeCity.center[0]),
             latitude: selectedPlace?.coordinates[1] ?? (isWorldMode ? EUROPE_OVERVIEW.center[1] : activeCity.center[1]),
@@ -663,19 +689,41 @@ export function MapCanvas({
               trackUserLocation
               showUserHeading
               showAccuracyCircle
-              positionOptions={{ enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }}
+              positionOptions={{ enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 }}
               fitBoundsOptions={{ maxZoom: 16 }}
               onGeolocate={() => {
+                locatePendingRef.current = false;
+                locateRetriedRef.current = false;
                 setLocateNotice(null);
                 setUserLocateActive(true);
               }}
               onError={(event) => {
                 setUserLocateActive(false);
-                setLocateNotice(
-                  event.code === 1
-                    ? 'Location is blocked. Allow location access to see where you are and which way you face.'
-                    : 'Location is unavailable right now.'
-                );
+                const control = geolocateRef.current;
+                if (event.code === 1) {
+                  locatePendingRef.current = false;
+                  setLocateNotice(
+                    'Location is blocked. Allow location access to see where you are and which way you face.'
+                  );
+                  return;
+                }
+                // Coarse request can still miss. Retry once and accept any recent cached fix.
+                if (!locateRetriedRef.current && control) {
+                  locateRetriedRef.current = true;
+                  if (control._watchState !== 'OFF') control.trigger();
+                  control.options.positionOptions = {
+                    enableHighAccuracy: false,
+                    timeout: 20000,
+                    maximumAge: Infinity
+                  };
+                  if (control.trigger()) {
+                    setLocateNotice('Finding your location…');
+                    return;
+                  }
+                }
+                locatePendingRef.current = false;
+                if (control && control._watchState !== 'OFF') control.trigger();
+                setLocateNotice('Location is unavailable right now.');
               }}
             />
           ) : null}
@@ -766,11 +814,17 @@ export function MapCanvas({
         </Map>
       ) : null}
       {isMobileSheet && locateNotice ? (
-        <p
+        <div
           className="v2-locate-status"
           role="status">
-          {locateNotice}
-        </p>
+          <span>{locateNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setLocateNotice(null)}>
+            <Icon name="close" />
+          </button>
+        </div>
       ) : null}
     </div>
   );
