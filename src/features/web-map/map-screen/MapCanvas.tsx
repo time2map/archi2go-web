@@ -260,22 +260,31 @@ export function MapCanvas({
 
   const selectedHasGeometry = Boolean(selectedPlace && placeHasMapGeometry(selectedPlace));
   const [placeHasLandmark, setPlaceHasLandmark] = useState(false);
-  const placeHasLandmarkRef = useRef(false);
-  placeHasLandmarkRef.current = placeHasLandmark;
-  /** Lines/polygons: fit the shape only — orbit reads poorly over long walk extents. */
-  const canOrbitSelected = Boolean(selectedPlaceId && buildings3d && !selectedHasGeometry && placeHasLandmark);
+  const [landmarkStatusReady, setLandmarkStatusReady] = useState(true);
+  /** Keep the 360 control on the map whenever 3D buildings are actually drawn. */
+  const showOrbitControl = effectiveBuildings3d;
+  const landmarkCheckPending = Boolean(
+    showOrbitControl && selectedPlaceId && !selectedHasGeometry && !landmarkStatusReady
+  );
 
   useEffect(() => {
     setPlaceHasLandmark(false);
     const map = mapRef.current;
     const coordinates = selectedPlace?.coordinates;
-    if (!mapLoaded || !map || !selectedPlaceId || !buildings3d || !coordinates) return;
-    if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
+    const shouldCheck = Boolean(
+      mapLoaded && map && selectedPlaceId && buildings3d && coordinates && !selectedHasGeometry
+    );
+    if (!shouldCheck || !map || !coordinates) {
+      setLandmarkStatusReady(true);
+      return;
+    }
 
+    setLandmarkStatusReady(false);
     let cancelled = false;
     const evaluate = () => {
       if (cancelled || !landmarkModelsReady(map)) return;
       setPlaceHasLandmark(placeHasLandmarkModel(map, coordinates));
+      setLandmarkStatusReady(true);
     };
 
     map.on('idle', evaluate);
@@ -286,12 +295,11 @@ export function MapCanvas({
       map.off('idle', evaluate);
       map.off('moveend', evaluate);
     };
-  }, [buildings3d, mapLoaded, mapRef, selectedPlace, selectedPlaceId]);
+  }, [buildings3d, mapLoaded, mapRef, selectedHasGeometry, selectedPlace, selectedPlaceId]);
 
   const startOrbit = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !selectedPlaceId || !buildings3d || !placeHasLandmarkRef.current) return;
-    if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
+    if (!map || !buildings3d) return;
     orbitPreparingRef.current = false;
     setOrbitPreparing(false);
     orbitCancelRef.current?.();
@@ -304,13 +312,12 @@ export function MapCanvas({
       setIsOrbiting(false);
       onViewportBounds(readViewportBounds(map));
     });
-  }, [buildings3d, mapRef, onViewportBounds, readViewportBounds, selectedPlace, selectedPlaceId]);
+  }, [buildings3d, mapRef, onViewportBounds, readViewportBounds]);
 
-  /** Manual 360 control: reframe the selected place first (user may have panned away), then orbit. */
+  /** Manual 360 control: reframe a selected point place first, otherwise orbit the current 3D view. */
   const resumeOrbit = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !selectedPlace || !buildings3d || !placeHasLandmarkRef.current) return;
-    if (placeHasMapGeometry(selectedPlace)) return;
+    if (!map || !buildings3d) return;
     stopOrbit();
     map.stop();
     const prepareGen = orbitPrepareGenRef.current + 1;
@@ -349,15 +356,16 @@ export function MapCanvas({
       startOrbit();
     };
 
-    focusPlaceCamera(map, selectedPlace, true);
+    const pointPlace = selectedPlace && !placeHasMapGeometry(selectedPlace) ? selectedPlace : null;
+    if (pointPlace) focusPlaceCamera(map, pointPlace, true);
     if (map.isMoving()) onceSettled(beginOrbit, 1600);
     else beginOrbit();
   }, [buildings3d, mapRef, selectedPlace, startOrbit, stopOrbit]);
 
-  // Turning 3D off must stop an in-flight orbit — but turning it back on must not restart one.
+  // Turning 3D off, or zooming out of the 3D range, stops an in-flight orbit.
   useEffect(() => {
-    if (!buildings3d) stopOrbit();
-  }, [buildings3d, stopOrbit]);
+    if (!buildings3d || !effectiveBuildings3d) stopOrbit();
+  }, [buildings3d, effectiveBuildings3d, stopOrbit]);
 
   // Auto-orbit only when the selected place changes (with 3D already on), not on the 3D toggle.
   // Skip places with line/polygon geometry — orbit over walk shapes is noise.
@@ -758,10 +766,12 @@ export function MapCanvas({
               }}
             />
           ) : null}
-          {canOrbitSelected ? (
+          {showOrbitControl ? (
             <OrbitControl
               active={isOrbiting}
-              busy={orbitPreparing}
+              busy={orbitPreparing || landmarkCheckPending}
+              busyLabel={landmarkCheckPending && !orbitPreparing ? 'Checking 3D model' : 'Preparing orbit'}
+              disabled={landmarkCheckPending && !isOrbiting && !orbitPreparing}
               onToggle={isOrbiting || orbitPreparing ? stopOrbit : resumeOrbit}
             />
           ) : null}

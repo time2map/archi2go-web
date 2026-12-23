@@ -1233,8 +1233,10 @@
   opacity: 1;
   filter: none;
 }
-.design-variant-two .v2-orbit-control .v2-orbit-toggle.is-busy {
+.design-variant-two .v2-orbit-control .v2-orbit-toggle.is-busy,
+.design-variant-two .v2-orbit-control .v2-orbit-toggle:disabled {
   cursor: progress;
+  opacity: 1;
 }
 .design-variant-two .v2-orbit-control .v2-orbit-toggle:active { transform: scale(.97); }
 @media (hover: hover) {

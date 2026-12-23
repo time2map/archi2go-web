@@ -123,10 +123,14 @@ export function Buildings3DControl({
 export function OrbitControl({
   active,
   busy = false,
+  busyLabel = 'Preparing orbit',
+  disabled = false,
   onToggle
 }: {
   active: boolean;
   busy?: boolean;
+  busyLabel?: string;
+  disabled?: boolean;
   onToggle: () => void;
 }) {
   const [container] = useState(() => {
@@ -135,16 +139,17 @@ export function OrbitControl({
     return element;
   });
   useControl(() => ({ onAdd: () => container, onRemove: () => container.remove() }), { position: 'top-right' });
-  const label = busy ? 'Preparing orbit' : active ? 'Stop camera orbit' : 'Start camera orbit';
+  const label = busy ? busyLabel : active ? 'Stop camera orbit' : 'Start camera orbit';
   return createPortal(
     <button
       type="button"
       className={`v2-orbit-toggle${active ? ' is-active' : ''}${busy ? ' is-busy' : ''}`}
       onClick={onToggle}
+      disabled={disabled}
       aria-pressed={active}
       aria-busy={busy}
       aria-label={label}
-      title={busy ? 'Preparing orbit…' : active ? 'Stop orbit' : 'Start orbit'}>
+      title={busy ? `${busyLabel}…` : active ? 'Stop orbit' : 'Start orbit'}>
       {busy ? (
         <span className="v2-orbit-spinner" aria-hidden="true" />
       ) : (
