@@ -1719,8 +1719,7 @@ function MapScreenContent({
         setLoadingCityId(null);
         setCityLoadError(null);
         const nextIsWorld = city.id === WORLD_CITY_ID;
-        // Between cities starts with the full /api/between-cities list; bounds apply only with Filter by map area.
-        setResultBounds(null);
+        // Filter by map area stays as the user left it; the list follows the new viewport after the camera settles.
         setSequence(null);
         setHighlightedPlaceId(listFocusPlace?.id ?? null);
         setScrollToPlaceId(listFocusPlace?.id ?? null);
@@ -1996,9 +1995,12 @@ function MapScreenContent({
     setMapViewportBounds(bounds);
     if (!bounds || selectedPlaceRef.current) return;
 
+    // List filter uses the visible strip, not the area hidden under the desktop panel.
+    const visible = (mapRef.current && getVisibleMapBounds(mapRef.current)) || bounds;
+
     // While Filter by map area is on, keep list/map in sync with the viewport.
     if (resultBoundsRef.current && !architectsOpenRef.current) {
-      setResultBounds(bounds);
+      setResultBounds(visible);
     }
 
     // Architects live Filter by map area; programmatic flyTo is skipped via the ref.
@@ -2009,7 +2011,7 @@ function MapScreenContent({
     ) {
       return;
     }
-    setArchitectAreaBounds(bounds);
+    setArchitectAreaBounds(visible);
   }, []);
 
   /** Web Architects toggle: when on, the list tracks the live viewport. */

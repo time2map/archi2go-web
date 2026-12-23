@@ -130,13 +130,14 @@ function boundsFromCorners(
   width: number,
   top: number,
   bottom: number,
-  buffer = 0
+  buffer = 0,
+  left = 0
 ): MapViewportBounds | null {
-  if (!width || bottom <= top) return null;
+  if (!width || bottom <= top || width <= left) return null;
   const corners = [
-    map.unproject([0, top]),
+    map.unproject([left, top]),
     map.unproject([width, top]),
-    map.unproject([0, bottom]),
+    map.unproject([left, bottom]),
     map.unproject([width, bottom])
   ];
   const west = Math.min(...corners.map((corner) => corner.lng));
@@ -160,17 +161,22 @@ export function getBufferedMapBounds(map: MapboxMap): MapViewportBounds | null {
   return boundsFromCorners(map, container.clientWidth, 0, container.clientHeight, 0.2);
 }
 
-/** Geographic bounds of the map strip currently visible above the mobile sheet (no camera reframe). */
+/** Geographic bounds of the map strip the user can actually see, clear of the desktop panel and mobile sheet. */
 export function getVisibleMapBounds(map: MapboxMap): MapViewportBounds | null {
   const container = map.getContainer();
   const width = container.clientWidth;
   const height = container.clientHeight;
   if (!width || !height) return null;
-  const bottomInset =
-    window.innerWidth < MOBILE_QUERY_WIDTH
-      ? (mobileSheetPadding ?? sheetMapPadding('half', getSheetHeights(window.innerHeight)))
-      : 0;
-  return boundsFromCorners(map, width, 0, Math.max(0, height - bottomInset));
+  const mobile = window.innerWidth < MOBILE_QUERY_WIDTH;
+  const leftInset = mobile
+    ? 0
+    : desktopGlobalSearchActive
+      ? getGlobalSearchPanelsWidth()
+      : getSidebarWidth();
+  const bottomInset = mobile
+    ? (mobileSheetPadding ?? sheetMapPadding('half', getSheetHeights(window.innerHeight)))
+    : 0;
+  return boundsFromCorners(map, width, 0, Math.max(0, height - bottomInset), 0, leftInset);
 }
 
 export function isPlaceInsideBounds(place: CuratedPlace, bounds: MapViewportBounds) {
