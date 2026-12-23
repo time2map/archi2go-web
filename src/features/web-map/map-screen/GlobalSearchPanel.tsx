@@ -524,11 +524,27 @@ export function GlobalSearchPanel({
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const savedScrollRef = useRef(0);
+  const userScrollRef = useRef(false);
+  const userScrollTimerRef = useRef(0);
+
+  const markUserScroll = () => {
+    userScrollRef.current = true;
+    window.clearTimeout(userScrollTimerRef.current);
+  };
+  const releaseUserScroll = () => {
+    window.clearTimeout(userScrollTimerRef.current);
+    // Momentum scrolling continues after the finger lifts.
+    userScrollTimerRef.current = window.setTimeout(() => {
+      userScrollRef.current = false;
+    }, 450);
+  };
 
   useLayoutEffect(() => {
     if (selectedHit) return;
     if (scrollRef.current) scrollRef.current.scrollTop = savedScrollRef.current;
   }, [selectedHit]);
+
+  useEffect(() => () => window.clearTimeout(userScrollTimerRef.current), []);
 
   if (selectedHit) {
     return (
@@ -580,9 +596,18 @@ export function GlobalSearchPanel({
         role="region"
         aria-live="polite"
         aria-busy={loading}
+        onPointerDown={markUserScroll}
+        onPointerUp={releaseUserScroll}
+        onPointerCancel={releaseUserScroll}
+        onWheel={() => {
+          markUserScroll();
+          releaseUserScroll();
+        }}
         onScroll={(event) => {
           savedScrollRef.current = event.currentTarget.scrollTop;
-          // Scrolling results: dismiss the soft keyboard so more of the list is visible.
+          // Layout updates can emit scroll while the first letters are typed. Only a real
+          // finger or wheel scroll should drop the keyboard.
+          if (!userScrollRef.current) return;
           const active = document.activeElement;
           if (active instanceof HTMLElement && active.id === 'v2-map-search-input') active.blur();
         }}>

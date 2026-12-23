@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Marker, useControl } from 'react-map-gl/mapbox';
 import { CATEGORY_META, placeByline, type CitySummary, type CuratedPlace, type PlacePhoto } from '../places';
 import orbitBuildingIcon from './assets/orbit-building.svg';
-import { CategoryIcon, PhotoCredit, V2Image } from './ui';
+import { CategoryIcon, Icon, PhotoCredit, V2Image } from './ui';
 
 /** Marker thumb → card src. Handles cache (no onLoad) and a broken thumb URL. */
 function PlacePinPhoto({
@@ -51,6 +51,37 @@ function PlacePinPhoto({
         />
       ) : null}
     </span>
+  );
+}
+
+export function LocateControl({
+  active,
+  pending,
+  onLocate
+}: {
+  active: boolean;
+  pending: boolean;
+  onLocate: () => void;
+}) {
+  const [container] = useState(() => {
+    const element = document.createElement('div');
+    element.className = 'mapboxgl-ctrl mapboxgl-ctrl-group v2-locate-control';
+    return element;
+  });
+  useControl(() => ({ onAdd: () => container, onRemove: () => container.remove() }), { position: 'top-right' });
+  const label = pending ? 'Finding your location' : active ? 'Center on my location' : 'Show my location';
+  return createPortal(
+    <button
+      type="button"
+      className={`v2-locate-toggle${active ? ' is-active' : ''}${pending ? ' is-pending' : ''}`}
+      onClick={onLocate}
+      aria-pressed={active}
+      aria-busy={pending}
+      aria-label={label}
+      title={label}>
+      <Icon name="location" />
+    </button>,
+    container
   );
 }
 

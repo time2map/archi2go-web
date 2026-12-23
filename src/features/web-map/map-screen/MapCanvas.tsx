@@ -31,8 +31,8 @@ import {
 import {
   applied3dObjects,
   bindCompassReset,
+  cameraOrientationShifted,
   focusPlaceCamera,
-  setCompassClickHandler,
   setShow3dObjects,
   getBufferedMapBounds,
   getMapPadding,
@@ -47,7 +47,8 @@ import {
   syncRoadLabelVisibility,
   syncWorldPlaceLabelVisibility
 } from './mapDesigns';
-import { Buildings3DControl, HoverPreview, MapCityMarker, MapPlaceMarker, OrbitControl } from './MapMarkers';
+import { Buildings3DControl, HoverPreview, LocateControl, MapCityMarker, MapPlaceMarker, OrbitControl } from './MapMarkers';
+import { landmarkModelsReady, placeHasLandmarkModel } from './landmarkModels';
 import { PlaceGeometryLayers, type GeometryHoverBridge } from './PlaceGeometryLayers';
 import { Icon } from './ui';
 
@@ -169,6 +170,8 @@ export function MapCanvas({
   const [mapLoaded, setMapLoaded] = useState(false);
   const [locateNotice, setLocateNotice] = useState<string | null>(null);
   const [userLocateActive, setUserLocateActive] = useState(false);
+  const [locatePending, setLocatePending] = useState(false);
+  const [cameraShifted, setCameraShifted] = useState(false);
   const geolocateRef = useRef<GeolocateControlInstance | null>(null);
   const userLocateActiveRef = useRef(false);
   const locatePendingRef = useRef(false);
@@ -256,12 +259,38 @@ export function MapCanvas({
   }, [stopOrbit]);
 
   const selectedHasGeometry = Boolean(selectedPlace && placeHasMapGeometry(selectedPlace));
+  const [placeHasLandmark, setPlaceHasLandmark] = useState(false);
+  const placeHasLandmarkRef = useRef(false);
+  placeHasLandmarkRef.current = placeHasLandmark;
   /** Lines/polygons: fit the shape only — orbit reads poorly over long walk extents. */
-  const canOrbitSelected = Boolean(selectedPlaceId && buildings3d && !selectedHasGeometry);
+  const canOrbitSelected = Boolean(selectedPlaceId && buildings3d && !selectedHasGeometry && placeHasLandmark);
+
+  useEffect(() => {
+    setPlaceHasLandmark(false);
+    const map = mapRef.current;
+    const coordinates = selectedPlace?.coordinates;
+    if (!mapLoaded || !map || !selectedPlaceId || !buildings3d || !coordinates) return;
+    if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
+
+    let cancelled = false;
+    const evaluate = () => {
+      if (cancelled || !landmarkModelsReady(map)) return;
+      setPlaceHasLandmark(placeHasLandmarkModel(map, coordinates));
+    };
+
+    map.on('idle', evaluate);
+    map.on('moveend', evaluate);
+    evaluate();
+    return () => {
+      cancelled = true;
+      map.off('idle', evaluate);
+      map.off('moveend', evaluate);
+    };
+  }, [buildings3d, mapLoaded, mapRef, selectedPlace, selectedPlaceId]);
 
   const startOrbit = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !selectedPlaceId || !buildings3d) return;
+    if (!map || !selectedPlaceId || !buildings3d || !placeHasLandmarkRef.current) return;
     if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
     orbitPreparingRef.current = false;
     setOrbitPreparing(false);
@@ -280,7 +309,7 @@ export function MapCanvas({
   /** Manual 360 control: reframe the selected place first (user may have panned away), then orbit. */
   const resumeOrbit = useCallback(() => {
     const map = mapRef.current;
-    if (!map || !selectedPlace || !buildings3d) return;
+    if (!map || !selectedPlace || !buildings3d || !placeHasLandmarkRef.current) return;
     if (placeHasMapGeometry(selectedPlace)) return;
     stopOrbit();
     map.stop();
@@ -336,7 +365,7 @@ export function MapCanvas({
   useEffect(() => {
     stopOrbit();
     const map = mapRef.current;
-    if (!mapLoaded || !map || !selectedPlaceId || !buildings3dRef.current) return;
+    if (!mapLoaded || !map || !selectedPlaceId || !buildings3dRef.current || !placeHasLandmark) return;
     if (isMobileSheet) return;
     if (selectedPlace && placeHasMapGeometry(selectedPlace)) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -364,67 +393,63 @@ export function MapCanvas({
       map.off('moveend', startWhenSettled);
       stopOrbit();
     };
-  }, [buildings3dRef, isMobileSheet, mapLoaded, mapRef, selectedPlace, selectedPlaceId, startOrbit, stopOrbit]);
+  }, [buildings3dRef, isMobileSheet, mapLoaded, mapRef, placeHasLandmark, selectedPlace, selectedPlaceId, startOrbit, stopOrbit]);
 
-  // On the phone the compass button is the location control: first tap finds you, later taps center again.
+  const requestUserLocation = useCallback(() => {
+    const map = mapRef.current;
+    const control = geolocateRef.current;
+    if (!map || !control) return;
+    if (!userLocateActiveRef.current) {
+      // A second tap while the first fix is still pending would switch Mapbox tracking off.
+      if (locatePendingRef.current) return;
+      // A failed watch stays in an error state. One trigger returns it to off; the next one starts again.
+      if (control._watchState !== 'OFF') control.trigger();
+      // Coarse first: a granted permission often times out on a fresh high-accuracy GPS lock.
+      control.options.positionOptions = { enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 };
+      const started = control.trigger();
+      if (!started) {
+        setLocateNotice('Location is unavailable right now.');
+        return;
+      }
+      locatePendingRef.current = true;
+      locateRetriedRef.current = false;
+      setLocatePending(true);
+      setLocateNotice('Finding your location…');
+      return;
+    }
+    const pitch = map.getPitch() > 20 ? PLACE_3D_PITCH : 0;
+    map.stop();
+    // Follow only re-centers from the unlocked state, so unlock first and lock again.
+    control.setFollowUserLocation(false);
+    control.setFollowUserLocation(true);
+    const resetNorth = () => {
+      if (Math.abs(map.getBearing()) < 0.2 && Math.abs(map.getPitch() - pitch) < 0.2) return;
+      map.easeTo({ bearing: 0, pitch, duration: 450 });
+    };
+    if (map.isMoving()) map.once('moveend', resetNorth);
+    else resetNorth();
+  }, [mapRef]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!mapLoaded || !map) return;
-    setCompassClickHandler(map, () => {
-      if (!isMobileSheetRef.current) return false;
-      const control = geolocateRef.current;
-      if (!control) return false;
-      if (!userLocateActiveRef.current) {
-        // A second tap while the first fix is still pending would switch Mapbox tracking off.
-        if (locatePendingRef.current) return true;
-        // A failed watch stays in an error state. One trigger returns it to off; the next one starts again.
-        if (control._watchState !== 'OFF') control.trigger();
-        // Coarse first: a granted permission often times out on a fresh high-accuracy GPS lock.
-        control.options.positionOptions = { enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 };
-        const started = control.trigger();
-        if (!started) {
-          setLocateNotice('Location is unavailable right now.');
-          return true;
-        }
-        locatePendingRef.current = true;
-        locateRetriedRef.current = false;
-        setLocateNotice('Finding your location…');
-        return true;
-      }
-      const pitch = map.getPitch() > 20 ? PLACE_3D_PITCH : 0;
-      map.stop();
-      // Follow only re-centers from the unlocked state, so unlock first and lock again.
-      control.setFollowUserLocation(false);
-      control.setFollowUserLocation(true);
-      const resetNorth = () => {
-        if (Math.abs(map.getBearing()) < 0.2 && Math.abs(map.getPitch() - pitch) < 0.2) return;
-        map.easeTo({ bearing: 0, pitch, duration: 450 });
-      };
-      if (map.isMoving()) map.once('moveend', resetNorth);
-      else resetNorth();
-      return true;
-    });
-    return () => setCompassClickHandler(map, null);
+    const syncOrientation = () => setCameraShifted(cameraOrientationShifted(map));
+    syncOrientation();
+    map.on('rotate', syncOrientation);
+    map.on('pitch', syncOrientation);
+    map.on('moveend', syncOrientation);
+    return () => {
+      map.off('rotate', syncOrientation);
+      map.off('pitch', syncOrientation);
+      map.off('moveend', syncOrientation);
+    };
   }, [mapLoaded, mapRef]);
-
-  useEffect(() => {
-    if (!mapLoaded) return;
-    const button = mapRef.current?.getContainer().querySelector<HTMLButtonElement>('.mapboxgl-ctrl-compass');
-    if (!button) return;
-    const label = !isMobileSheet
-      ? 'Reset bearing to north'
-      : userLocateActive
-        ? 'Center on my location'
-        : 'Show my location and facing direction';
-    button.setAttribute('aria-label', label);
-    button.title = label;
-    button.classList.toggle('is-locating', isMobileSheet && userLocateActive);
-  }, [isMobileSheet, mapLoaded, mapRef, userLocateActive]);
 
   useEffect(() => {
     if (isMobileSheet) return;
     locatePendingRef.current = false;
     locateRetriedRef.current = false;
+    setLocatePending(false);
     setUserLocateActive(false);
     setLocateNotice(null);
   }, [isMobileSheet]);
@@ -495,7 +520,7 @@ export function MapCanvas({
   ]);
   return (
     <div
-      className={`v2-map-canvas${isCompactPins ? ' is-compact-pins' : ''}${COMPACT_MARKER_MODE === 'category' ? ' marker-mode-category' : ' marker-mode-neutral'} dot-pin-${DOT_PIN_STYLE}${activeCategory !== 'all' ? ' category-filter-active' : ''}${selectedPlaceId ? ' has-selection' : ''}`}
+      className={`v2-map-canvas${isCompactPins ? ' is-compact-pins' : ''}${COMPACT_MARKER_MODE === 'category' ? ' marker-mode-category' : ' marker-mode-neutral'} dot-pin-${DOT_PIN_STYLE}${activeCategory !== 'all' ? ' category-filter-active' : ''}${selectedPlaceId ? ' has-selection' : ''}${isMobileSheet && !cameraShifted ? ' is-camera-aligned' : ''}`}
       role="region"
       aria-label={`Map of curated places in ${activeCity.name}`}>
       {MAPBOX_TOKEN ? (
@@ -676,6 +701,9 @@ export function MapCanvas({
             showCompass
             visualizePitch
           />
+          {isMobileSheet ? (
+            <LocateControl active={userLocateActive} pending={locatePending} onLocate={requestUserLocation} />
+          ) : null}
           <Buildings3DControl
             enabled={buildings3d}
             active={effectiveBuildings3d}
@@ -694,6 +722,7 @@ export function MapCanvas({
               onGeolocate={() => {
                 locatePendingRef.current = false;
                 locateRetriedRef.current = false;
+                setLocatePending(false);
                 setLocateNotice(null);
                 setUserLocateActive(true);
               }}
@@ -702,6 +731,7 @@ export function MapCanvas({
                 const control = geolocateRef.current;
                 if (event.code === 1) {
                   locatePendingRef.current = false;
+                  setLocatePending(false);
                   setLocateNotice(
                     'Location is blocked. Allow location access to see where you are and which way you face.'
                   );
@@ -722,6 +752,7 @@ export function MapCanvas({
                   }
                 }
                 locatePendingRef.current = false;
+                setLocatePending(false);
                 if (control && control._watchState !== 'OFF') control.trigger();
                 setLocateNotice('Location is unavailable right now.');
               }}

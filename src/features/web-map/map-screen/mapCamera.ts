@@ -222,16 +222,18 @@ export function setShow3dObjects(map: MapboxMap, show: boolean) {
 }
 
 const compassBound = new WeakSet<MapboxMap>();
-const compassClickHandlers = new WeakMap<MapboxMap, () => boolean>();
-
-/** Return true from the handler to keep the compass click and skip the north reset. */
-export function setCompassClickHandler(map: MapboxMap, handler: (() => boolean) | null) {
-  if (handler) compassClickHandlers.set(map, handler);
-  else compassClickHandlers.delete(map);
-}
 
 // Same cutoff as the zoom handler: above this the camera is already in the tilted 3D plane.
 const PITCHED_PLANE = 20;
+
+/** True when the camera is off north, or pitched away from the flat / 3D resting tilt. */
+export function cameraOrientationShifted(map: MapboxMap) {
+  const bearing = ((map.getBearing() % 360) + 360) % 360;
+  const offNorth = bearing > 1 && bearing < 359;
+  const pitch = map.getPitch();
+  const pitchAligned = pitch < 1 || Math.abs(pitch - PLACE_3D_PITCH) < 1;
+  return offNorth || !pitchAligned;
+}
 
 // North, and the place-focus tilt when the camera is already pitched. A flat map only loses its bearing.
 export function bindCompassReset(map: MapboxMap) {
@@ -244,7 +246,6 @@ export function bindCompassReset(map: MapboxMap) {
       if (!(target instanceof Element) || !target.closest('.mapboxgl-ctrl-compass')) return;
       event.preventDefault();
       event.stopPropagation();
-      if (compassClickHandlers.get(map)?.()) return;
       map.stop();
       map.easeTo({
         bearing: 0,

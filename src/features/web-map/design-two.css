@@ -1147,11 +1147,40 @@
 .design-variant-two .mapboxgl-ctrl-group button .mapboxgl-ctrl-icon { opacity: .82; filter: invert(1); }
 .design-variant-two .mapboxgl-ctrl-attrib-button { filter: invert(1); }
 .design-variant-two .mapboxgl-ctrl-top-right .v2-3d-control { margin-top: 8px; }
-.design-variant-two .mapboxgl-ctrl-group button.mapboxgl-ctrl-compass.is-locating .mapboxgl-ctrl-icon {
-  opacity: 1;
+.design-variant-two .mapboxgl-ctrl-top-right .v2-locate-control { margin-top: 8px; }
+.design-variant-two .v2-locate-control .v2-locate-toggle {
+  display: grid;
+  place-items: center;
+  color: var(--v2-ink-soft);
+  background: var(--v2-surface-raised);
 }
+.design-variant-two .v2-locate-control .v2-locate-toggle .v2-icon { width: 18px; height: 18px; }
+.design-variant-two .v2-locate-control .v2-locate-toggle.is-active { color: var(--v2-ink); }
+.design-variant-two .v2-locate-control .v2-locate-toggle.is-pending { color: var(--v2-muted); }
+/* Mapbox hangs the heading from a 0×0 box at the lower-left of the dot.
+   Scaling that box pushed the arrow away and off the circle's center. */
 .design-variant-two .mapboxgl-user-location-show-heading .mapboxgl-user-location-heading {
-  transform: scale(1.45);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform: none;
+}
+.design-variant-two .mapboxgl-user-location-show-heading .mapboxgl-user-location-heading::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-right: 5.5px solid transparent;
+  border-bottom: 8px solid #4aa1eb;
+  border-left: 5.5px solid transparent;
+  transform: translate(-50%, -18.5px);
+}
+.design-variant-two .mapboxgl-user-location-show-heading .mapboxgl-user-location-heading::after {
+  content: none;
 }
 .v2-locate-status { display: none; }
 .design-variant-two .mapboxgl-ctrl-top-right .v2-orbit-control { margin-top: 8px; }
@@ -4784,7 +4813,11 @@ button.v2-popup-media { cursor: zoom-in; }
     height: 44px;
     background: transparent;
   }
+  .design-variant-two .mapboxgl-ctrl-top-right .v2-locate-control,
   .design-variant-two .mapboxgl-ctrl-top-right .v2-3d-control { margin-top: 6px; }
+  .design-variant-two .v2-locate-control .v2-locate-toggle { background: transparent; }
+  /* Compass stays for camera alignment, and only after the user rotates or tilts the map. */
+  .v2-map-canvas.is-camera-aligned .mapboxgl-ctrl-compass { display: none; }
   .v2-locate-status {
     display: flex;
     align-items: center;

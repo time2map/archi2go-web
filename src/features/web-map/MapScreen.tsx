@@ -2463,8 +2463,11 @@ function MapScreenContent({
             <input
               id="v2-map-search-input"
               ref={searchRef as Ref<HTMLInputElement>}
-              type="search"
+              type="text"
+              inputMode="search"
               enterKeyHint="search"
+              autoCapitalize="none"
+              autoCorrect="off"
               value={query}
               onFocus={() => {
                 window.clearTimeout(searchBlurTimerRef.current);
